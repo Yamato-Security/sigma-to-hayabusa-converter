@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased [xxxx/xx/xx]
+## v3.7.0 [2026/12/19]
 
 - Fix Security 4657 conversion for registry value rules. Keep keys paired with their value names, match numbered control sets, and compare DWORDs as typed decimal values. Preserve exclusions and distinguish writes from deletions. (@YamatoSecurity)
 
