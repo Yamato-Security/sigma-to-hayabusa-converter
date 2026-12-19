@@ -48,6 +48,7 @@
     - [Built-in log settings](#built-in-log-settings-1)
       - [Enabling with group policy](#enabling-with-group-policy-1)
       - [Enabling on the command line](#enabling-on-the-command-line-1)
+  - [Registry value changes](#registry-value-changes)
 - [Sigma rule writing advice](#sigma-rule-writing-advice)
 - [Pre-converted Sigma rules](#pre-converted-sigma-rules)
 - [Tool Environment](#tool-environment)
@@ -523,6 +524,32 @@ or the following if you are using a non-English locale:
 ```
 auditpol /set /subcategory:{0CCE922F-69AE-11D9-BED3-505054503030} /success:enable /failure:enable
 ```
+
+## Registry value changes
+
+Sysmon Event 13 combines a registry key and its value name in `TargetObject`.
+[Security Event 4657](https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4657)
+records them separately. For example, a service start value appears as follows.
+
+| Sysmon 13 | Security 4657 |
+|---|---|
+| `TargetObject` = `HKLM\System\CurrentControlSet\Services\Example\Start` | `ObjectName` = `\REGISTRY\MACHINE\SYSTEM\ControlSet001\Services\Example` and `ObjectValueName` = `Start` |
+| `Details` = `DWORD (0x00000002)` | `NewValueType` = `%%1876` and `NewValue` = `2` |
+
+For the Security versions of `registry_set` and `registry_event`, the converter keeps
+each key paired with its value name, including in lists and exclusions. It recognizes
+`CurrentControlSet` and three-digit control sets. Event 4657 alone cannot establish
+which numbered set was active. A `registry_set` rule matches value creation or
+modification (`%%1904` or `%%1905`). It excludes deletion (`%%1906`).
+
+The converter handles literal paths, `contains`, `startswith`, `endswith` and `all`.
+It preserves drive paths used as value names. Arbitrary expressions such as a regex
+over the combined path still require manual review. `(Default)` maps to an empty
+value name, `(Empty)` to empty data and `Binary Data` to the binary type (`%%1875`).
+
+To generate 4657, enable successful **Audit Registry** events and audit **Set Value**
+on the relevant key's system access control list (SACL). A value change can appear
+in Sysmon even if Windows did not record a corresponding Security event.
 
 # Sigma rule writing advice
 

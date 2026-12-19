@@ -403,13 +403,16 @@ detection:
                 self.assertIsNotNone(converted)
                 self.assertNotIn("EventID", converted["detection"]["selection"])
                 self.assertEqual(converted["detection"]["registry_event"]["EventID"], 4657)
-                self.assertIn("ObjectName|contains", converted["detection"]["selection"])
+                selection = converted["detection"]["selection"]
+                self.assertRegex(r"\REGISTRY\MACHINE\SYSTEM\ControlSet001\Services", selection["ObjectName|re"])
+                self.assertEqual(selection["ObjectName|endswith"], r"\services")
+                self.assertEqual(selection["ObjectValueName"], "localNETService")
             else:  # Sysmon (12/13/14) overlaps 12/13, so it is kept
                 self.assertIsNotNone(converted)
                 self.assertEqual(converted["detection"]["selection"]["EventID"], [12, 13])
 
 
-class TestCategoryEventIDRestrictions(TestCase):
+class CategoryConversion:
     @classmethod
     def setUpClass(cls):
         directory = os.path.dirname(os.path.abspath(__file__))
@@ -428,19 +431,23 @@ class TestCategoryEventIDRestrictions(TestCase):
             for category in categories:
                 cls.fields[category] = create_field_map("fieldmappings_" + mapping, native)
 
-    def convert(self, detection, category="registry_event", service="security"):
+    def convert(self, detection, category="registry_event", service="security", fields=None):
         obj = {"title": "Event ID restriction regression", "id": "da57aa42-d688-43d4-a1bc-63f421b7a967",
                "logsource": {"product": "windows", "category": category}, "detection": detection}
+        if fields is not None:
+            obj["fields"] = fields
         logsource = next(ls for ls in self.logs[category] if ls.service == service)
         return LogsourceConverter("eventid-regression.yml", {}, self.fields).convert_rule(obj, logsource)
 
+
+class TestCategoryEventIDRestrictions(CategoryConversion, TestCase):
     def test_source_id_is_removed_only_when_target_supplies_its_equivalent(self):
         for ids in [13, "13", [13], ["12", "13"], [12, 13, 14]]:
             with self.subTest(ids=ids):
                 result = self.convert({"selection": {"EventID": ids, "TargetObject|endswith": "\\malware"},
                                        "condition": "selection"})["detection"]
                 self.assertEqual(result["registry_event"]["EventID"], 4657)
-                self.assertEqual(result["selection"], {"ObjectName|endswith": "\\malware"})
+                self.assertEqual(result["selection"], {"ObjectValueName": "malware"})
 
     def test_sysmon_subsets_are_preserved_including_their_original_types(self):
         for ids in [12, 13, 14, [12, 13], ["12", "13"], [12, 13, 14]]:
@@ -475,14 +482,14 @@ class TestCategoryEventIDRestrictions(TestCase):
                 result = self.convert({"selection": {"TargetObject|contains": "malware"},
                                        "filter": {"EventID": ids, "TargetObject|contains": "benign"},
                                        "condition": "selection and not filter"})["detection"]
-                self.assertEqual(result["filter"]["EventID"], ids)
-                self.assertEqual(result["filter"]["ObjectName|contains"], "benign")
+                self.assertEqual(result["filter"], [{"EventID": ids, "ObjectName|contains": "benign"},
+                                                    {"EventID": ids, "ObjectValueName|contains": "benign"}])
 
     def test_representable_negative_filter_keeps_its_remaining_predicates(self):
         result = self.convert({"selection": {"TargetObject|contains": "malware"},
                                "filter": {"EventID": 13, "TargetObject|contains": "benign"},
                                "condition": "selection and not filter"})["detection"]
-        self.assertEqual(result["filter"], {"ObjectName|contains": "benign"})
+        self.assertEqual(result["filter"], [{"ObjectName|contains": "benign"}, {"ObjectValueName|contains": "benign"}])
 
     def test_event_only_selectors_and_filters_do_not_become_empty_maps(self):
         for ids, expected in [(13, 4657), ("13", 4657), ([12, 13], [4657])]:
@@ -514,18 +521,21 @@ class TestCategoryEventIDRestrictions(TestCase):
         ]:
             with self.subTest(condition=detection["condition"]):
                 result = self.convert(detection)["detection"]
-                self.assertEqual(result["creation"]["EventID"], 12)
-                self.assertEqual(result["value"], {"ObjectName|contains": "value"})
+                self.assertEqual(result["creation"], [{"EventID": 12, "ObjectName|contains": "creation"},
+                                                      {"EventID": 12, "ObjectValueName|contains": "creation"}])
+                self.assertEqual(result["value"], [{"ObjectName|contains": "value"},
+                                                   {"ObjectValueName|contains": "value"}])
         result = self.convert({"selection": [{"EventID": 12, "TargetObject|contains": "creation"},
                                              {"EventID": 13, "TargetObject|contains": "value"}],
                                "condition": "selection"})["detection"]
         self.assertEqual(result["selection"], [{"EventID": 12, "ObjectName|contains": "creation"},
-                                               {"ObjectName|contains": "value"}])
+                                               {"EventID": 12, "ObjectValueName|contains": "creation"},
+                                               {"ObjectName|contains": "value"}, {"ObjectValueName|contains": "value"}])
 
     def test_unknown_ids_in_a_mixed_list_are_not_silently_removed(self):
         result = self.convert({"selection": {"EventID": [13, 9999], "TargetObject|contains": "malware"},
                                "condition": "selection"})["detection"]
-        self.assertEqual(result["selection"]["EventID"], [4657, 9999])
+        self.assertEqual([branch["EventID"] for branch in result["selection"]], [[4657, 9999], [4657, 9999]])
 
     def test_nonliteral_and_modified_eventid_tests_are_preserved(self):
         for key, value in [("EventID", "13*"), ("EventID|re", "^13$"),
@@ -533,7 +543,7 @@ class TestCategoryEventIDRestrictions(TestCase):
             with self.subTest(key=key):
                 result = self.convert({"selection": {key: value, "TargetObject|contains": "malware"},
                                        "condition": "selection"})["detection"]
-                self.assertEqual(result["selection"][key], value)
+                self.assertEqual([branch[key] for branch in result["selection"]], [value, value])
 
     def test_other_supported_cross_log_ids_and_correct_target_ids(self):
         for category, service, source, target, predicate in [
@@ -567,7 +577,7 @@ class TestCategoryEventIDRestrictions(TestCase):
                 result = self.convert({"registry_event": {"EventID": [12, 13], "TargetObject|contains": "malware"},
                                        "condition": condition})["detection"]
                 self.assertEqual(result["logsource_mapping_registry_event"]["EventID"], 4657)
-                self.assertNotIn("EventID", result["registry_event"])
+                self.assertTrue(all("EventID" not in branch for branch in result["registry_event"]))
                 self.assertIn("logsource_mapping_registry_event and registry_event", result["condition"])
 
     def test_input_detection_is_not_mutated_and_unrestricted_rule_stays_unrestricted(self):
@@ -575,4 +585,136 @@ class TestCategoryEventIDRestrictions(TestCase):
         original = copy.deepcopy(detection)
         result = self.convert(detection)["detection"]
         self.assertEqual(detection, original)
-        self.assertNotIn("EventID", result["selection"])
+        self.assertEqual(result["selection"], [{"ObjectName|contains": "malware"},
+                                               {"ObjectValueName|contains": "malware"}])
+
+
+class TestSecurityRegistryValues(CategoryConversion, TestCase):
+    def native(self, selection, category="registry_set"):
+        return self.convert({"selection": selection, "condition": "selection"}, category)["detection"]
+
+    def test_exact_pairs_cannot_cross_match(self):
+        result = self.native({"TargetObject": [r"HKLM\Software\A\One", r"HKLM\Software\A\Two",
+                                               r"HKU\S-1-5-18\Software\B\Three"],
+                              "Details": "DWORD (0x00000001)", "Image|endswith": r"\reg.exe"})
+        self.assertEqual(result["registry_set"], {"Channel": "Security", "EventID": 4657,
+                                                  "OperationType": ["%%1904", "%%1905"]})
+        common = {"ProcessName|endswith": r"\reg.exe", "NewValueType": "%%1876", "NewValue": "1"}
+        self.assertEqual(result["selection"], [
+            {**common, "ObjectName": r"\REGISTRY\MACHINE\Software\A", "ObjectValueName": ["One", "Two"]},
+            {**common, "ObjectName": r"\REGISTRY\USER\S-1-5-18\Software\B", "ObjectValueName": "Three"},
+        ])
+
+    def test_name_only_and_qualified_suffixes(self):
+        for suffix, expected in [
+            (r"\Start", {"ObjectValueName": "Start"}),
+            ("Start", {"ObjectValueName|endswith": "Start"}),
+            ("(Default)", {"ObjectValueName": ""}),
+            (r"\Policy\Start", {"ObjectName|endswith": r"\Policy", "ObjectValueName": "Start"}),
+            (r"\Shell\open\command\(Default)", {"ObjectName|endswith": r"\Shell\open\command", "ObjectValueName": ""}),
+            (r"\Paths\C:\Program Files\App\app.exe", {"ObjectName|endswith": r"\Paths",
+                                                       "ObjectValueName": r"C:\Program Files\App\app.exe"}),
+        ]:
+            with self.subTest(suffix=suffix):
+                self.assertEqual(self.native({"TargetObject|endswith": suffix})["selection"], expected)
+
+    def test_contains_may_cross_the_key_name_boundary(self):
+        result = self.native({"TargetObject|contains": r"\Winlogon\Shell", "Details|contains": "test"})
+        self.assertEqual(result["selection"], [
+            {"ObjectName|contains": r"\Winlogon\Shell", "NewValue|contains": "test"},
+            {"ObjectName|endswith": r"\Winlogon", "ObjectValueName|startswith": "Shell", "NewValue|contains": "test"},
+        ])
+
+    def test_all_requires_every_fragment_in_each_alternative(self):
+        selection = {"TargetObject|contains|all": ["\\Windows NT\\CurrentVersion\\",
+                                                   "\\Image File Execution Options\\", r"\GlobalFlag"]}
+        branches = self.native(selection)["selection"]
+        self.assertEqual(len(branches), 2)
+        self.assertEqual(branches[0]["ObjectName|contains"], r"\GlobalFlag")
+        self.assertEqual(branches[1]["ObjectValueName|startswith"], "GlobalFlag")
+        for branch in branches:
+            # A trailing separator can be part of the key or precede the value name.
+            patterns = branch["ObjectName|all|re"]
+            self.assertEqual(len(patterns), 2)
+            self.assertRegex(r"\Windows NT\CurrentVersion\More", patterns[0])
+            self.assertRegex(r"\Image File Execution Options", patterns[1])
+            self.assertNotRegex(r"\Image File Execution OptionsBackup", patterns[1])
+
+    def test_control_sets_are_bounded_and_literal_punctuation_is_escaped(self):
+        selection = {"TargetObject|startswith": "hklm\\System\\CurrentControlSet\\Services\\App.1\\",
+                     "TargetObject|endswith": r"\ImagePath"}
+        result = self.native(selection)["selection"]
+        self.assertEqual(result["ObjectValueName"], "ImagePath")
+        pattern = result["ObjectName|re"]
+        base = r"\REGISTRY\MACHINE\SYSTEM"
+        for key in [r"\ControlSet001\Services\App.1", r"\ControlSet012\Services\App.1\Child",
+                    r"\currentcontrolset\services\APP.1"]:
+            self.assertRegex(base + key, pattern)
+        for key in [r"\ControlSet01\Services\App.1", r"\ControlSet1234\Services\App.1",
+                    r"\ControlSet00x\Services\App.1", r"\CurrentControlSet2\Services\App.1",
+                    r"\ControlSet001\Services\AppX1", r"\ControlSet001\Services\App.10"]:
+            self.assertNotRegex(base + key, pattern)
+        self.assertNotRegex(r"\REGISTRY\USER\SYSTEM\ControlSet001\Services\App.1", pattern)
+        exact = self.native({"TargetObject": r"HKLM\SYSTEM\ControlSet002\Services\App\Start"})
+        self.assertEqual(exact["selection"]["ObjectName"], base + r"\ControlSet002\Services\App")
+
+    def test_dword_is_typed_decimal_and_mixed_alternatives_remain_separate(self):
+        for modifier in ["", "|contains", "|endswith", "|startswith"]:
+            with self.subTest(modifier=modifier):
+                result = self.native({"Details" + modifier: "DWORD (0x00000d3d)"})
+                self.assertEqual(result["selection"], {"NewValueType": "%%1876", "NewValue": "3389"})
+        result = self.native({"Details": ["DWORD (0x00000000)", "DWORD (0xFFFFFFFF)", "text", "(Empty)"]})
+        self.assertEqual(result["selection"], [{"NewValueType": "%%1876", "NewValue": ["0", "4294967295"]},
+                                               {"NewValue": ["text", ""]}])
+        for text in ["1", "DWORD (0x100000000)", "example DWORD (0x00000001)"]:
+            self.assertEqual(self.native({"Details": text})["selection"], {"NewValue": text})
+
+    def test_sysmon_placeholders(self):
+        self.assertEqual(self.native({"Details": "Binary Data"})["selection"], {"NewValueType": "%%1875"})
+        self.assertEqual(self.native({"Details|startswith": "DWORD"})["selection"], {"NewValueType": "%%1876"})
+        self.assertEqual(self.native({"Details|contains": "(Empty)"})["selection"], {"NewValue": ""})
+
+    def test_filter_alternatives_and_native_operation_types(self):
+        original = {"selection": {"TargetObject|endswith": r"\PortNumber", "EventType": "SetValue"},
+                    "filter_main": [{"Details": "DWORD (0x00000D3D)"}, {"Details": 3389}],
+                    "condition": "selection and not 1 of filter_*"}
+        result = self.convert(original)["detection"]
+        self.assertEqual(result["selection"], {"ObjectValueName": "PortNumber", "OperationType": ["%%1904", "%%1905"]})
+        self.assertEqual(result["filter_main"], [{"NewValueType": "%%1876", "NewValue": "3389"}, {"NewValue": 3389}])
+        self.assertEqual(result["condition"], "registry_event and (selection and not 1 of filter_*)")
+        self.assertEqual(self.native({"EventType": "DeleteValue"}, "registry_event")["selection"],
+                         {"OperationType": "%%1906"})
+        operations = self.native({"EventType": ["SetValue", "DeleteValue"]}, "registry_event")
+        self.assertEqual(operations["selection"], {"OperationType": ["%%1904", "%%1905", "%%1906"]})
+
+    def test_only_security_value_categories_change(self):
+        selection = {"TargetObject": r"HKLM\System\CurrentControlSet\Services\App\Start",
+                     "Details": "DWORD (0x00000002)"}
+        detection = {"selection": selection.copy(), "condition": "selection"}
+        fields = ["Image", "TargetObject", "Details"]
+        native = self.convert(detection, "registry_set", fields=fields)
+        sysmon = self.convert(detection, "registry_set", "sysmon", fields)
+        self.assertEqual(detection["selection"], selection)
+        self.assertEqual(sysmon["detection"]["selection"], selection)
+        self.assertEqual(sysmon["fields"], fields)
+        self.assertCountEqual(native["fields"], ["ProcessName", "ObjectName", "ObjectValueName", "NewValue"])
+        direct = {"ObjectName": r"\REGISTRY\MACHINE\SOFTWARE\Example", "NewValue": "DWORD (0x00000001)"}
+        self.assertEqual(self.native(direct)["selection"], direct)
+        key = {"TargetObject": r"HKLM\Software\Example", "EventType": "CreateKey"}
+        self.assertEqual(self.native(key, "registry_add")["selection"]["ObjectName"], r"\REGISTRY\MACHINE\Software\Example")
+        self.assertNotIn("ObjectValueName", self.native(key, "registry_event")["selection"])
+
+    def test_regex_and_field_references_are_not_interpreted_as_literal_paths(self):
+        result = self.native({"TargetObject|re": r"(?i)\\Services\\[^\\]+\\Start$",
+                              "Details|fieldref": "OldValue"})
+        self.assertEqual(result["selection"], {"ObjectName|re": r"(?i)\\Services\\[^\\]+\\Start$",
+                                               "NewValue|fieldref": "OldValue"})
+
+    def test_conflicts_and_excessive_expansion_do_not_emit_partial_rules(self):
+        for selection in [{"TargetObject|endswith": r"\Start", "ObjectValueName": "Other"},
+                          {"TargetObject|startswith": "HKLM\\Software\\Example\\", "TargetObject|re": "app$"},
+                          {"Details|contains": "DWORD (0x00000001)", "Details": "text"},
+                          {"TargetObject|contains|all": [f"item{n}" for n in range(20)]}]:
+            with self.subTest(selection=selection), self.assertLogs(level="ERROR"):
+                result = self.convert({"selection": selection, "condition": "selection"})
+                self.assertIsNone(result)

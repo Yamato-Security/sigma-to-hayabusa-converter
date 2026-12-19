@@ -19,6 +19,8 @@ from typing import Union, Optional
 
 import ruamel.yaml
 
+from registry_fields import convert_registry_selector
+
 FORMAT = '[%(levelname)-2s:%(filename)s:%(lineno)d] %(message)s'
 logging.basicConfig(format=FORMAT, level=logging.INFO)
 LOGGER = logging.getLogger(__name__)
@@ -55,9 +57,11 @@ INTEGRITY_LEVEL_VALUES = {
     "SYSTEM": "S-1-16-16384"
 }
 
+# Sysmon Event 13 covers both first writes and subsequent changes.
+SET_VALUE_OPERATIONS = ["%%1904", "%%1905"]
 OPERATION_TYPE_VALUES = {
     "CreateKey": "%%1904",
-    "SetValue": "%%1905",
+    "SetValue": SET_VALUE_OPERATIONS,
     "DeleteValue": "%%1906",
     "RenameKey": "%%1905"
 }
@@ -113,7 +117,13 @@ def convert_special_val(key: str, value: str | list[str]) -> str | list[str]:
         return str(INTEGRITY_LEVEL_VALUES.get(value.upper())) if isinstance(value, str) else [
             str(INTEGRITY_LEVEL_VALUES.get(v.upper())) for v in value]
     elif key == "OperationType":
-        return OPERATION_TYPE_VALUES.get(value)
+        if isinstance(value, list):
+            operations = []
+            for item in value:
+                mapped = OPERATION_TYPE_VALUES.get(item, item)
+                operations.extend(mapped if isinstance(mapped, list) else [mapped])
+            return list(dict.fromkeys(operations))
+        return copy.copy(OPERATION_TYPE_VALUES.get(value, value))
     elif key == "ObjectName":
         if isinstance(value, str):
             return value.replace("HKLM", r"\REGISTRY\MACHINE").replace("HKU", r"\REGISTRY\USER")
@@ -650,8 +660,19 @@ class LogsourceConverter:
         new_obj['detection'] = dict()
         injected_key = ls.get_identifier_for_detection(list(detection.keys()))
         new_obj['detection'][injected_key] = ls.get_detection()
+        native_values = (ls.category in ("registry_set", "registry_event") and
+                         ls.channel == "Security" and ls.event_id == 4657)
+        if native_values and ls.category == "registry_set":
+            # A deletion (%%1906) has the same key and value name as a write.
+            new_obj["detection"][injected_key]["OperationType"] = SET_VALUE_OPERATIONS.copy()
         for key, val in detection.items():
             key = re.sub(r"\.", "_", key)
+            if native_values and key not in ("condition", "timeframe"):
+                try:
+                    val = convert_registry_selector(val, self.field_map[ls.category])
+                except ValueError as err:
+                    LOGGER.error(f"Skipping Security 4657 conversion for [{self.sigma_path}]: {err}")
+                    return None
             val = self.transform_field_recursive(ls.category, val, ls.need_field_conversion())
             new_obj['detection'][key] = val
         normalize_category_event_ids(new_obj['detection'], injected_key, ls)
@@ -675,6 +696,8 @@ class LogsourceConverter:
         if ls.need_field_conversion() and "fields" in new_obj:
             fields = new_obj['fields']
             converted_fields = [field_map[f] for f in fields if f in field_map]
+            if native_values and "TargetObject" in fields and "ObjectValueName" not in fields:
+                converted_fields.append("ObjectValueName")
             not_converted_fields = [f for f in fields if f not in field_map]
             new_obj['fields'] = converted_fields + not_converted_fields
         convert_service_fields(new_obj, ls)
