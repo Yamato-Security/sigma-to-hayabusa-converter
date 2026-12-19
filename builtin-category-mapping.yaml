@@ -26,6 +26,7 @@ logsources:
         conditions:
             EventID: 4657
             OperationType:
+                - 'New registry value created'
                 - 'Existing registry value modified'
         rewrite:
             product: windows
@@ -83,6 +84,8 @@ fieldmappings_process:
     LogonId: SubjectLogonId
     IntegrityLevel: MandatoryLabel
     User: SubjectUserName
+# registry_fields.py translates value paths and typed data for Security 4657
+# before applying these one-to-one field mappings.
 fieldmappings_registry:
     Image: ProcessName
     User: SubjectUserName

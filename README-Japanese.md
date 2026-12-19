@@ -48,6 +48,7 @@
         - [ビルトインのログ設定](#ビルトインのログ設定)
             - [グループポリシーで有効化](#グループポリシーで有効化)
             - [コマンドラインで有効化](#コマンドラインで有効化)
+    - [レジストリ値の変更](#レジストリ値の変更)
 - [Sigmaルール作成のアドバイス](#Sigmaルール作成のアドバイス)
 - [変換前のSigmaルール](#変換前のSigmaルール)
 - [実行環境](#実行環境)
@@ -523,6 +524,27 @@ auditpol /set /subcategory:"Filtering Platform Connection" /success:enable /fail
 ```
 auditpol /set /subcategory:{0CCE922F-69AE-11D9-BED3-505054503030} /success:enable /failure:enable
 ```
+
+## レジストリ値の変更
+
+Sysmon のイベント ID 13 は、レジストリキーのパスと値名を連結して `TargetObject` に記録する。
+[セキュリティログのイベント ID 4657](https://learn.microsoft.com/ja-jp/windows/security/threat-protection/auditing/event-4657)
+では、キーのパスと値名が別々のフィールドに記録される。サービスの起動設定を例に比較する。
+
+| Sysmon 13 | セキュリティ 4657 |
+|---|---|
+| `TargetObject` = `HKLM\System\CurrentControlSet\Services\Example\Start` | `ObjectName` = `\REGISTRY\MACHINE\SYSTEM\ControlSet001\Services\Example`、`ObjectValueName` = `Start` |
+| `Details` = `DWORD (0x00000002)` | `NewValueType` = `%%1876`、`NewValue` = `2` |
+
+`registry_set` と `registry_event` をセキュリティログ用に変換するときは、リストや除外条件でもキーと値名の組み合わせを維持する。
+`CurrentControlSet` と 3 桁の番号が付いた `ControlSet` の両方に対応する。どの番号が有効だったかはイベント ID 4657 だけでは判断できない。
+`registry_set` の対象は値の作成（`%%1904`）と変更（`%%1905`）で、削除（`%%1906`）は除外する。
+
+パスの文字列と `contains`、`startswith`、`endswith`、`all` に対応し、ドライブ文字から始まるファイルパスが値名の場合もそのまま扱う。
+キーと値名をまたぐ正規表現などは個別に確認する必要がある。`(Default)` は空の値名、`(Empty)` は空のデータ、`Binary Data` はバイナリ型（`%%1875`）に変換する。
+
+イベント ID 4657 を記録するには、**レジストリの監査**で成功の監査を有効にし、対象キーのシステムアクセス制御リスト（SACL）で**値の設定**を監査する。
+Sysmon に値の変更が記録されても、セキュリティログには対応するイベントが残らない場合がある。
 
 # Sigmaルール作成のアドバイス
 

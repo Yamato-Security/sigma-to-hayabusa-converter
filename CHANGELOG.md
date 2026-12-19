@@ -1,6 +1,8 @@
 # Changes
 
-## Unreleased [xxxx/xx/xx]
+## v3.7.0 [2026/12/19]
+
+- Fix Security 4657 conversion for registry value rules. Keep keys paired with their value names, match numbered control sets, and compare DWORDs as typed decimal values. Preserve exclusions and distinguish writes from deletions. (@YamatoSecurity)
 
 - Fix hardcoded source Event IDs in category rules, including Azorult registry detection. Remove redundant source IDs only when a known cross-log mapping and the injected target restriction preserve the supported scope. Keep valid target IDs, narrower Sysmon subsets and exclusion filters; skip provably incompatible targets instead of broadening them. (#50) (@YamatoSecurity)
 
