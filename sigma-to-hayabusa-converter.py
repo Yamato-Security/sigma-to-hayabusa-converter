@@ -416,6 +416,19 @@ def _rename_field(key, field_map):
     return field_map.get(field, field) + separator + modifiers
 
 
+def _is_field_reference(key):
+    """The value of these modifiers names another field instead of a literal."""
+    return bool(set(key.split("|")[1:]) & {"fieldref", "equalsfield", "startswithfield", "endswithfield"})
+
+
+def _rename_referenced_fields(value, field_map):
+    if isinstance(value, str):
+        return field_map.get(value, value)
+    if isinstance(value, list):
+        return [field_map.get(v, v) if isinstance(v, str) else v for v in value]
+    return value
+
+
 def _rename_selector(selector, field_map):
     result = copy.deepcopy(selector)
     result.clear()
@@ -423,11 +436,8 @@ def _rename_selector(selector, field_map):
         renamed = _rename_field(key, field_map)
         if renamed in result:
             raise ValueError(f"Service field mapping collision: {key} -> {renamed}")
-        if set(key.split("|")[1:]) & {"fieldref", "equalsfield", "startswithfield", "endswithfield"}:
-            if isinstance(value, str):
-                value = field_map.get(value, value)
-            elif isinstance(value, list):
-                value = [field_map.get(v, v) if isinstance(v, str) else v for v in value]
+        if _is_field_reference(key):
+            value = _rename_referenced_fields(value, field_map)
         result[renamed] = value
         # Keep ruamel's end-of-line comments attached to their renamed keys.
         if renamed != key and hasattr(result, "ca") and key in result.ca.items:
@@ -554,6 +564,10 @@ class LogsourceConverter:
         """
         field_mapの内容でfiled名を変換する(category=process_creation/antivirus以外は変換されない)
         """
+        # A referenced field is renamed like a key; it is not a literal for convert_special_val.
+        is_field_reference = _is_field_reference(original_field)
+        if is_field_reference:
+            obj[original_field] = _rename_referenced_fields(obj[original_field], self.field_map[category])
         for rewrite_filed in self.field_map[category].keys():
             if original_field == rewrite_filed:
                 new_key = self.field_map[category][original_field]
@@ -561,7 +575,9 @@ class LogsourceConverter:
                 obj[new_key] = val
             elif original_field.startswith(rewrite_filed) and original_field.replace(rewrite_filed, "")[0] == "|":
                 new_key = self.field_map[category][rewrite_filed] + original_field.replace(rewrite_filed, "")
-                val = convert_special_val(self.field_map[category][rewrite_filed], obj.pop(original_field))
+                val = obj.pop(original_field)
+                if not is_field_reference:
+                    val = convert_special_val(self.field_map[category][rewrite_filed], val)
                 obj[new_key] = val
         for k, v in obj.copy().items():
             if k == "SubjectUserName":

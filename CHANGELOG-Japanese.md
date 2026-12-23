@@ -1,5 +1,9 @@
 # 変更点
 
+## Unreleased [xxxx/xx/xx]
+
+- カテゴリ変換におけるフィールド参照を修正。`|fieldref`、`|equalsfield`、`|startswithfield`、`|endswithfield` の値に指定されたフィールド名も、キーと同じマッピングで変換するようにした。これにより、セキュリティログのイベント ID 4688 用のルールは、Sysmon にしかない `ParentImage` ではなく `NewProcessName|fieldref: ParentProcessName` で比較する。参照先のフィールド名をリテラル値として変換しないようにした。(#60) (@and910805)
+
 ## v3.7.0 [2026/12/19]
 
 - レジストリ値のルールをセキュリティログのイベント ID 4657 用に変換する処理を修正。キーと値名の組み合わせや除外条件を維持し、番号付きの ControlSet と DWORD の型・10 進数表記に対応する。値の書き込みと削除を区別する。(@YamatoSecurity)
