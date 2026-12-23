@@ -811,3 +811,85 @@ level: low
         self.assertIn("NewProcessName|fieldref: ParentProcessName\n", outputs["builtin"])
         self.assertNotIn("ParentImage", outputs["builtin"])
         self.assertIn("Image|fieldref: ParentImage\n", outputs["sysmon"])
+
+
+class TestNonStringUserConversion(CategoryConversion, TestCase):
+    def convert_user(self, user, extra_filter=None):
+        detection = {"selection": {"Image|endswith": "\\notepad.exe"},
+                     "filter": {"User": user},
+                     "condition": "selection and not filter"}
+        if extra_filter is not None:
+            detection["extra_filter"] = extra_filter
+            detection["condition"] = "selection and not 1 of filter*"
+        return self.convert(detection, "process_creation", "security")["detection"]["filter"]
+
+    def test_null_user_stays_null_without_domain(self):
+        self.assertEqual(self.convert_user(None), {"SubjectUserName": None})
+
+    def test_string_user_without_backslash_does_not_add_domain(self):
+        self.assertEqual(self.convert_user("SYSTEM"), {"SubjectUserName": "SYSTEM"})
+
+    def test_string_user_with_backslash_splits_user_and_domain(self):
+        self.assertEqual(self.convert_user("NT AUTHORITY\\SYSTEM"),
+                         {"SubjectUserName": "SYSTEM", "SubjectDomainName": "NT AUTHORITY"})
+
+    def test_list_of_domain_users_splits_each_element(self):
+        self.assertEqual(self.convert_user(["DOM\\alice", "NT AUTHORITY\\SYSTEM"]),
+                         {"SubjectUserName": ["alice", "SYSTEM"],
+                          "SubjectDomainName": ["DOM", "NT AUTHORITY"]})
+
+    def test_list_without_domains_keeps_users_without_domain(self):
+        self.assertEqual(self.convert_user(["", "-"]), {"SubjectUserName": ["", "-"]})
+
+    def test_list_with_mixed_domains_skips_only_builtin_variant(self):
+        rule = """\
+title: Suspicious Cross-User Process Spawn
+id: d2b7a134-9c3e-4f8a-b56d-e0c1f8a29b47
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection:
+        Image|endswith: '\\notepad.exe'
+    filter_optional_user_list:
+        User:
+            - 'DOM\\alice'
+            - 'SYSTEM'
+    condition: selection and not 1 of filter_*
+level: medium
+"""
+        with TemporaryDirectory() as temp_dir:
+            rule_path = Path(temp_dir, "rule.yml")
+            rule_path.write_text(rule, encoding="utf-8")
+            converter = LogsourceConverter(str(rule_path), self.logs, self.fields)
+            converter.convert()
+            outputs = {Path(path).parent.name: output for path, output in converter.dump_yml("", temp_dir)}
+
+        self.assertEqual(set(outputs), {"sysmon"})
+        self.assertIn("User:\n", outputs["sysmon"])
+
+    def test_non_string_list_element_skips_only_builtin_variant(self):
+        rule = """\
+title: Non-string user filter
+id: d2b7a134-9c3e-4f8a-b56d-e0c1f8a29b48
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection:
+        Image|endswith: '\\notepad.exe'
+    filter_optional_user_list:
+        User:
+            - 'DOM\\alice'
+            - 1
+    condition: selection and not 1 of filter_*
+level: medium
+"""
+        with TemporaryDirectory() as temp_dir:
+            rule_path = Path(temp_dir, "rule.yml")
+            rule_path.write_text(rule, encoding="utf-8")
+            converter = LogsourceConverter(str(rule_path), self.logs, self.fields)
+            converter.convert()
+            outputs = {Path(path).parent.name: output for path, output in converter.dump_yml("", temp_dir)}
+
+        self.assertEqual(set(outputs), {"sysmon"})
