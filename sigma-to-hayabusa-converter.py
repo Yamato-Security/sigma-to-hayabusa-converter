@@ -246,27 +246,43 @@ class LogSource:
             return True
         return False
 
-    def is_detectable_fields(self, keys, func) -> bool:
+    def is_detectable_fields(self, predicates, func) -> bool:
+        """
+        predicates: (key, value) pairs of a selector. The field named in the value of a
+        field-reference modifier has to exist in the target event just like the key.
+        """
+        if self.event_id == 4688:
+            incompatible_fields = WINDOWS_SYSMON_PROCESS_CREATION_FIELDS
+        elif self.event_id == 1:
+            incompatible_fields = WINDOWS_SECURITY_PROCESS_CREATION_FIELDS
+        elif self.event_id == 4657:
+            incompatible_fields = WINDOWS_SYSMON_REGISTRY_EVENT_FIELDS
+        elif self.event_id == 12 or self.event_id == 13 or self.event_id == 14:
+            incompatible_fields = WINDOWS_SECURITY_REGISTRY_EVENT_FIELDS
+        elif self.event_id == 5156:
+            incompatible_fields = WINDOWS_SYSMON_NETWORK_EVENT_FIELDS
+        elif self.event_id == 3:
+            incompatible_fields = WINDOWS_SECURITY_NETWORK_EVENT_FIELDS
+        else:
+            return True
         common_fields = ["CommandLine", "ProcessId"]
         if self.category == "network_connection" and (self.event_id == 5156 or self.event_id == 3):
             common_fields = ["ProcessId", "SourcePort", "Protocol"]
-        keys = [re.sub(r"\|.*", "", k) for k in keys]
-        keys = [k for k in keys if k not in common_fields]
-        if not keys:
-            return True
-        elif self.event_id == 4688:
-            return not func([k in WINDOWS_SYSMON_PROCESS_CREATION_FIELDS for k in keys])
-        elif self.event_id == 1:
-            return not func([k in WINDOWS_SECURITY_PROCESS_CREATION_FIELDS for k in keys])
-        elif self.event_id == 4657:
-            return not func([k in WINDOWS_SYSMON_REGISTRY_EVENT_FIELDS for k in keys])
-        elif self.event_id == 12 or self.event_id == 13 or self.event_id == 14:
-            return not func([k in WINDOWS_SECURITY_REGISTRY_EVENT_FIELDS for k in keys])
-        elif self.event_id == 5156:
-            return not func([k in WINDOWS_SYSMON_NETWORK_EVENT_FIELDS for k in keys])
-        elif self.event_id == 3:
-            return not func([k in WINDOWS_SECURITY_NETWORK_EVENT_FIELDS for k in keys])
-        return True
+
+        def is_incompatible(name) -> bool:
+            return name in incompatible_fields and name not in common_fields
+
+        results = []
+        for key, value in predicates:
+            field_name = key.split("|")[0]
+            incompatible = is_incompatible(field_name)
+            if _is_field_reference(key):
+                references = value if isinstance(value, list) else [value]
+                # Listed references are alternatives, so one usable field is enough.
+                incompatible = incompatible or bool(references) and all(is_incompatible(r) for r in references)
+            if incompatible or field_name not in common_fields:
+                results.append(incompatible)
+        return not results or not func(results)
 
     def is_detectable(self, obj: dict, check_only_selection=False) -> bool:
         """
@@ -283,14 +299,12 @@ class LogSource:
             val_obj = obj[key]
             is_detectable = True
             if isinstance(val_obj, dict):
-                keys = val_obj.keys()
-                is_detectable = self.is_detectable_fields(keys, any)
+                is_detectable = self.is_detectable_fields(val_obj.items(), any)
             elif isinstance(val_obj, list):
                 if not [v for v in val_obj if isinstance(v, dict)]:
                     continue
-                keys = [list(k.keys()) for k in val_obj]
-                keys = reduce(lambda a, b: a + b, keys)
-                is_detectable = self.is_detectable_fields(keys, all)
+                predicates = [predicate for v in val_obj for predicate in v.items()]
+                is_detectable = self.is_detectable_fields(predicates, all)
             if not is_detectable:
                 return False
         return True

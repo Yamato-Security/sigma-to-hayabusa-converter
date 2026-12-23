@@ -2,6 +2,10 @@
 
 Changes are listed by the date they were merged into `main`. hayabusa-rules converts the Sigma rules with the latest `main` every day, so a change takes effect with the next rule update. Add new entries under `## Unreleased`, and replace that heading with the date when the pull request is merged.
 
+## Unreleased
+
+- Check fields named in `|fieldref`, `|equalsfield`, `|startswithfield` and `|endswithfield` values for compatibility with the target event, the same way as keys. A `process_creation` rule that compares with a Sysmon-only field, such as `Image|fieldref: OriginalFileName`, no longer produces a Security 4688 rule that can never match or whose exclusion never applies. (#63) (@and910805)
+
 ## 2026/12/23
 
 - Fix field references in category conversions. The field named in the value of `|fieldref`, `|equalsfield`, `|startswithfield` or `|endswithfield` is now renamed with the same mapping as the key, so a Security 4688 rule compares `NewProcessName|fieldref: ParentProcessName` instead of the Sysmon-only `ParentImage`. Referenced field names are no longer rewritten as literal values. (#60) (@and910805)

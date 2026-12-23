@@ -2,6 +2,10 @@
 
 変更点は `main` にマージされた日付ごとに記載する。hayabusa-rules は毎日、最新の `main` で Sigma ルールを変換するため、変更は次のルール更新から反映される。新しい項目は `## Unreleased` の下に追加し、プルリクエストをマージするときに見出しを日付に置き換える。
 
+## Unreleased
+
+- `|fieldref`、`|equalsfield`、`|startswithfield`、`|endswithfield` の値に指定されたフィールドも、キーと同じように変換先イベントとの互換性を確認するようにした。`Image|fieldref: OriginalFileName` のように Sysmon にしかないフィールドと比較する `process_creation` ルールから、一致することのない、または除外条件が機能しないセキュリティログのイベント ID 4688 用ルールを出力しないようにした。(#63) (@and910805)
+
 ## 2026/12/23
 
 - カテゴリ変換におけるフィールド参照を修正。`|fieldref`、`|equalsfield`、`|startswithfield`、`|endswithfield` の値に指定されたフィールド名も、キーと同じマッピングで変換するようにした。これにより、セキュリティログのイベント ID 4688 用のルールは、Sysmon にしかない `ParentImage` ではなく `NewProcessName|fieldref: ParentProcessName` で比較する。参照先のフィールド名をリテラル値として変換しないようにした。(#60) (@and910805)
