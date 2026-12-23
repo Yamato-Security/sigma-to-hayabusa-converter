@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased [xxxx/xx/xx]
+
+- Fix field references in category conversions. The field named in the value of `|fieldref`, `|equalsfield`, `|startswithfield` or `|endswithfield` is now renamed with the same mapping as the key, so a Security 4688 rule compares `NewProcessName|fieldref: ParentProcessName` instead of the Sysmon-only `ParentImage`. Referenced field names are no longer rewritten as literal values. (#60) (@and910805)
+
 ## v3.7.0 [2026/12/19]
 
 - Fix Security 4657 conversion for registry value rules. Keep keys paired with their value names, match numbered control sets, and compare DWORDs as typed decimal values. Preserve exclusions and distinguish writes from deletions. (@YamatoSecurity)

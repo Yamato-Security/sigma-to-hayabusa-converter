@@ -718,3 +718,96 @@ class TestSecurityRegistryValues(CategoryConversion, TestCase):
             with self.subTest(selection=selection), self.assertLogs(level="ERROR"):
                 result = self.convert({"selection": selection, "condition": "selection"})
                 self.assertIsNone(result)
+
+
+class TestCategoryFieldReferences(CategoryConversion, TestCase):
+    def process(self, selection, service="security"):
+        detection = {"selection": selection, "condition": "selection"}
+        return self.convert(detection, "process_creation", service)["detection"]["selection"]
+
+    def test_referenced_field_is_renamed_like_the_key(self):
+        # SigmaHQ bafd07c6-3ea5-454a-b4be-058fbb073de7: Security 4688 has no ParentImage.
+        self.assertEqual(self.process({"Image|fieldref": "ParentImage"}),
+                         {"NewProcessName|fieldref": "ParentProcessName"})
+
+    def test_every_field_reference_modifier_is_covered(self):
+        for modifiers in ["fieldref", "equalsfield", "startswithfield", "endswithfield",
+                          "fieldref|endswith", "fieldref|startswith", "fieldref|contains"]:
+            with self.subTest(modifiers=modifiers):
+                self.assertEqual(self.process({"Image|" + modifiers: "ParentImage"}),
+                                 {"NewProcessName|" + modifiers: "ParentProcessName"})
+
+    def test_lists_of_referenced_fields_are_renamed(self):
+        self.assertEqual(self.process({"Image|fieldref": ["ParentImage", "CommandLine", "User"]}),
+                         {"NewProcessName|fieldref": ["ParentProcessName", "CommandLine", "SubjectUserName"]})
+
+    def test_reference_from_a_field_that_keeps_its_name(self):
+        self.assertEqual(self.process({"CommandLine|endswithfield": "Image"}),
+                         {"CommandLine|endswithfield": "NewProcessName"})
+
+    def test_referenced_field_names_are_not_treated_as_literal_values(self):
+        # ProcessId and IntegrityLevel literals are rewritten for 4688; a field name is not
+        # such a literal, and ParentProcessId -> ProcessId must not chain to NewProcessId.
+        self.assertEqual(self.process({"ProcessId|fieldref": "ParentProcessId"}),
+                         {"NewProcessId|fieldref": "ProcessId"})
+        self.assertEqual(self.process({"ParentProcessId|equalsfield": "ProcessId"}),
+                         {"ProcessId|equalsfield": "NewProcessId"})
+        self.assertEqual(self.process({"IntegrityLevel|fieldref": "TokenElevationType"}),
+                         {"MandatoryLabel|fieldref": "TokenElevationType"})
+
+    def test_literal_values_that_look_like_field_names_are_unchanged(self):
+        self.assertEqual(self.process({"Image|endswith": "ParentImage", "CommandLine|contains": ["Image", "User"]}),
+                         {"NewProcessName|endswith": "ParentImage", "CommandLine|contains": ["Image", "User"]})
+
+    def test_sysmon_rule_keeps_the_sysmon_field_names(self):
+        self.assertEqual(self.process({"Image|fieldref": "ParentImage"}, "sysmon"),
+                         {"Image|fieldref": "ParentImage"})
+
+    def test_references_in_filters_and_selector_lists_are_renamed(self):
+        result = self.convert({"selection": [{"Image|fieldref": "ParentImage"}, {"CommandLine|fieldref": "Image"}],
+                               "filter": {"ParentImage|equalsfield": "Image"},
+                               "condition": "selection and not filter"}, "process_creation")["detection"]
+        self.assertEqual(result["selection"], [{"NewProcessName|fieldref": "ParentProcessName"},
+                                               {"CommandLine|fieldref": "NewProcessName"}])
+        self.assertEqual(result["filter"], {"ParentProcessName|equalsfield": "NewProcessName"})
+
+    def test_other_mapped_categories_rename_references_with_their_own_mapping(self):
+        result = self.convert({"selection": {"SourceIp|fieldref": "DestinationIp", "SourcePort|equalsfield": "DestinationPort"},
+                               "condition": "selection"}, "network_connection")["detection"]
+        self.assertEqual(result["selection"], {"SourceAddress|fieldref": "DestAddress",
+                                               "SourcePort|equalsfield": "DestPort"})
+
+    def test_input_detection_is_not_mutated(self):
+        detection = {"selection": {"Image|fieldref": ["ParentImage"]}, "condition": "selection"}
+        original = copy.deepcopy(detection)
+        self.convert(detection, "process_creation")
+        self.assertEqual(detection, original)
+
+    def test_converted_rule_file_references_the_security_parent_field(self):
+        rule = """\
+title: Potential Executable Run Itself As Sacrificial Process
+id: bafd07c6-3ea5-454a-b4be-058fbb073de7
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection:
+        Image|fieldref: ParentImage
+    filter_main_path:
+        Image|startswith:
+            - 'C:\\Program Files\\'
+            - 'C:\\Program Files (x86)\\'
+    condition: selection and not 1 of filter_*
+level: low
+"""
+        with TemporaryDirectory() as temp_dir:
+            rule_path = Path(temp_dir, "rule.yml")
+            rule_path.write_text(rule, encoding="utf-8")
+            converter = LogsourceConverter(str(rule_path), self.logs, self.fields)
+            converter.convert()
+            outputs = {Path(path).parent.name: output for path, output in converter.dump_yml("", temp_dir)}
+
+        self.assertEqual(set(outputs), {"sysmon", "builtin"})
+        self.assertIn("NewProcessName|fieldref: ParentProcessName\n", outputs["builtin"])
+        self.assertNotIn("ParentImage", outputs["builtin"])
+        self.assertIn("Image|fieldref: ParentImage\n", outputs["sysmon"])
