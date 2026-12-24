@@ -3,6 +3,10 @@
 import base64
 import re
 
+from ruamel.yaml.comments import CommentedMap
+
+from yaml_comments import copy_comment, like, restyle
+
 # PossibleCause contains MOF text for both the filter and its bound consumer.
 # Skip whole strings (including escaped quotes) to avoid matching a property
 # inside a query or name. Do not depend on the localized text between instances.
@@ -79,11 +83,12 @@ def _destination(key, value):
 def convert_wmi_selector(selector, field_map):
     """Preserve AND within a map and OR across maps, including exclusions."""
     if isinstance(selector, list):
-        return [convert_wmi_selector(item, field_map) for item in selector]
+        return like(selector, [convert_wmi_selector(item, field_map) for item in selector])
     if not isinstance(selector, dict):
         return selector
-    result = {}
-    for key, value in selector.items():
+    result = CommentedMap()
+    for original_key, value in selector.items():
+        key = original_key
         field, *mods = key.split("|")
         if field in _SYSMON_ONLY:
             raise ValueError(f"{field} has no directly comparable field in 5861")
@@ -92,9 +97,16 @@ def convert_wmi_selector(selector, field_map):
             if any(not isinstance(v, str) or v == "Destination" or v in _SYSMON_ONLY for v in refs):
                 raise ValueError(f"Cannot compare a field reference inside a WMI binding: {key}")
         if field == "Destination":
+            original = value
             suffix, value = _destination(key, value)
             key = field_map[field] + suffix
+            # Each regex keeps the quotes of the value it came from.
+            if isinstance(value, list):
+                value = like(original, [restyle(o, v) for o, v in zip(original, value)])
+            else:
+                value = restyle(original[0] if isinstance(original, list) else original, value)
         if key in result:
             raise ValueError(f"Conflicting WMI binding predicates for {key}")
         result[key] = value
+        copy_comment(selector, original_key, result, key)
     return result

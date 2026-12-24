@@ -4,6 +4,10 @@ Changes are listed by the date they were merged into `main`. hayabusa-rules conv
 
 ## Unreleased
 
+- Keep the comments and quotes of Sigma rules in the converted rules. A comment stays with the line it describes when a field is renamed or a value is rewritten, including the comments right under `detection:` and the comments on registry values split for Security 4657. A rewritten value keeps the quotes of the value it came from. (#2) (@YamatoSecurity)
+
+## 2026/12/24
+
 - Limit the two `wmi_event` scripting rules to Sysmon 20 and the configured consumer action in WMI-Activity 5861. This prevents matches caused by a keyword in a filter query or object name alone. Add a field comparison in English and Japanese. (@YamatoSecurity)
 
 ## 2026/12/23

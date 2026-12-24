@@ -18,9 +18,12 @@ from pathlib import Path
 from typing import Union, Optional
 
 import ruamel.yaml
+from ruamel.yaml.comments import CommentedMap
 
 from registry_fields import convert_registry_selector
 from wmi_fields import convert_wmi_selector
+from yaml_comments import (add_last, append, attach_above, copy_comment, detach_tails, like, move_heading_comment,
+                           put_tail, rebuild, remove_key, rename_key, restyle, set_value, take_tail)
 
 FORMAT = '[%(levelname)-2s:%(filename)s:%(lineno)d] %(message)s'
 logging.basicConfig(format=FORMAT, level=logging.INFO)
@@ -105,7 +108,7 @@ def normalize_rule_condition(obj: dict) -> None:
         return
     condition = detection.get("condition")
     if isinstance(condition, str):
-        detection["condition"] = " ".join(condition.split())
+        set_value(detection, "condition", restyle(condition, " ".join(condition.split())))
 
 
 def convert_special_val(key: str, value: str | list[str]) -> str | list[str]:
@@ -113,46 +116,57 @@ def convert_special_val(key: str, value: str | list[str]) -> str | list[str]:
     ProcessIdとIntegrityLevelとOperationTypeはValueの形式が違うため、変換する
     """
     if key == "ProcessId" or key == "NewProcessId":
-        return str(hex(int(value))) if isinstance(value, int) else [str(hex(int(v))) for v in value]
+        return str(hex(int(value))) if isinstance(value, int) else like(value, [str(hex(int(v))) for v in value])
     elif key == "MandatoryLabel":
-        return str(INTEGRITY_LEVEL_VALUES.get(value.upper())) if isinstance(value, str) else [
-            str(INTEGRITY_LEVEL_VALUES.get(v.upper())) for v in value]
+        return restyle(value, str(INTEGRITY_LEVEL_VALUES.get(value.upper()))) if isinstance(value, str) else like(
+            value, [restyle(v, str(INTEGRITY_LEVEL_VALUES.get(v.upper()))) for v in value])
     elif key == "OperationType":
         if isinstance(value, list):
-            operations = []
-            for item in value:
+            operations = {}
+            for index, item in enumerate(value):
                 mapped = OPERATION_TYPE_VALUES.get(item, item)
-                operations.extend(mapped if isinstance(mapped, list) else [mapped])
-            return list(dict.fromkeys(operations))
-        return copy.copy(OPERATION_TYPE_VALUES.get(value, value))
+                for operation in mapped if isinstance(mapped, list) else [restyle(item, mapped)]:
+                    operations.setdefault(operation, index)
+            return rebuild(value, [(index, operation) for operation, index in operations.items()])
+        return restyle(value, copy.copy(OPERATION_TYPE_VALUES.get(value, value)))
     elif key == "ObjectName":
         if isinstance(value, str):
-            return value.replace("HKLM", r"\REGISTRY\MACHINE").replace("HKU", r"\REGISTRY\USER")
+            return restyle(value, value.replace("HKLM", r"\REGISTRY\MACHINE").replace("HKU", r"\REGISTRY\USER"))
         elif isinstance(value, list):
-            return [x.replace("HKLM", r"\REGISTRY\MACHINE").replace("HKU", r"\REGISTRY\USER") for x in value]
+            return like(value, [restyle(x, x.replace("HKLM", r"\REGISTRY\MACHINE").replace("HKU", r"\REGISTRY\USER"))
+                                for x in value])
     elif key == "Direction":
-        return str(CONNECTION_INITIATED_VALUES.get(value, value))
+        return restyle(value, str(CONNECTION_INITIATED_VALUES.get(value, value)))
     elif key == "Application":
         if isinstance(value, str):
-            return value.replace("C:", "\\device\\harddiskvolume?")
+            return restyle(value, value.replace("C:", "\\device\\harddiskvolume?"))
         elif isinstance(value, list):
-            return [x.replace("C:", "\\device\\harddiskvolume?") for x in value]
+            return like(value, [restyle(x, x.replace("C:", "\\device\\harddiskvolume?")) for x in value])
     elif key == "Protocol":
-        return str(CONNECTION_PROTOCOL_VALUES.get(value, value))
+        return restyle(value, str(CONNECTION_PROTOCOL_VALUES.get(value, value)))
     return value
 
 
 def assign_uuid_for_convert_rules(obj: dict, logsource_hash: str) -> dict:
+    # Each converted rule gets its own copy, so moving comments never changes the source.
+    obj = copy.deepcopy(obj)
     if "id" not in obj:
-        return dict(obj)
+        return obj
     original_uuid = obj["id"]
     if original_uuid in IGNORE_UUID_LIST:
         msg = f"This rule has UUIDs to be excluded [{original_uuid}]. Conversion skipped."
         raise Exception(msg)
     hash_bytes = hashlib.md5((original_uuid + logsource_hash).encode()).digest()
-    new_obj = dict()
+    # The keys are reordered. The full-line comments after a key introduce the next one.
+    above = detach_tails(obj)
+    tail = take_tail(obj) if isinstance(obj, CommentedMap) else None
+    new_obj = CommentedMap()
+    if isinstance(obj, CommentedMap):
+        new_obj.ca.comment = obj.ca.comment  # The comments above the first key
     new_obj["title"] = obj["title"]
+    copy_comment(obj, "title", new_obj, "title")
     new_obj["id"] = str(uuid.UUID(bytes=hash_bytes))
+    copy_comment(obj, "id", new_obj, "id")
     for k, v in obj.items():
         if k == "id":
             if "related" not in obj:
@@ -160,8 +174,9 @@ def assign_uuid_for_convert_rules(obj: dict, logsource_hash: str) -> dict:
             else:
                 related = obj["related"]
                 if not [x for x in related if x["id"] == original_uuid]:
-                    related.append({"id": original_uuid, "type": "derived"})
+                    related = append(related, {"id": original_uuid, "type": "derived"})
                 new_obj["related"] = related
+                copy_comment(obj, "related", new_obj, "related")
         elif k != "related":
             if k in ("date", "modified"):
                 try:
@@ -172,6 +187,9 @@ def assign_uuid_for_convert_rules(obj: dict, logsource_hash: str) -> dict:
                     new_obj[k] = v
             else:
                 new_obj[k] = v  # idの次の行に挿入するためすべて代入しなおす
+            copy_comment(obj, k, new_obj, k)
+    attach_above(new_obj, above)
+    put_tail(new_obj, tail)
     return new_obj
 
 
@@ -424,9 +442,9 @@ def _is_field_reference(key):
 
 def _rename_referenced_fields(value, field_map):
     if isinstance(value, str):
-        return field_map.get(value, value)
+        return restyle(value, field_map.get(value, value))
     if isinstance(value, list):
-        return [field_map.get(v, v) if isinstance(v, str) else v for v in value]
+        return like(value, [restyle(v, field_map.get(v, v)) if isinstance(v, str) else v for v in value])
     return value
 
 
@@ -464,7 +482,7 @@ def convert_service_fields(obj, logsource):
 
     def transform(selector):
         if isinstance(selector, list):
-            return [transform(item) for item in selector]
+            return like(selector, [transform(item) for item in selector])
         if not isinstance(selector, dict):
             return selector
         local_ids = _intersect(event_ids, _selector_values(selector, ("EventID",), numeric=True))
@@ -478,11 +496,12 @@ def convert_service_fields(obj, logsource):
             detection[name] = transform(selector)
     if "fields" in obj:
         fields = []
-        for field in obj["fields"]:
-            fields.append(global_map.get(field, field))
-            if field not in global_map and field in local_maps and local_maps[field] not in obj["fields"] and local_maps[field] not in fields:
-                fields.append(local_maps[field])
-        obj["fields"] = fields
+        for index, field in enumerate(obj["fields"]):
+            fields.append((index, restyle(field, global_map.get(field, field))))
+            if field not in global_map and field in local_maps and local_maps[field] not in obj["fields"] \
+                    and local_maps[field] not in [f for _, f in fields]:
+                fields.append((None, local_maps[field]))
+        obj["fields"] = rebuild(obj["fields"], fields)
     # Only field references in the aggregation tail are names; selectors and
     # literal detection values must remain unchanged, even if named NewValue.
     condition = detection.get("condition")
@@ -495,7 +514,7 @@ def convert_service_fields(obj, logsource):
             raise ValueError("Mixed-event aggregation needs different field names; split the rule by event ID")
         tail = re.sub(r"(\bcount\s*\(\s*)(\w+)(\s*\))", lambda m: m[1] + global_map.get(m[2], m[2]) + m[3], tail)
         tail = re.sub(r"(\bby\s+)([\w,]+)", lambda m: m[1] + ",".join(global_map.get(f, f) for f in m[2].split(",")), tail)
-        detection["condition"] = head + "|" + tail
+        set_value(detection, "condition", restyle(condition, head + "|" + tail))
 
 
 def normalize_category_event_ids(detection: dict, injected_key: str, logsource: LogSource) -> None:
@@ -546,7 +565,7 @@ def normalize_category_event_ids(detection: dict, injected_key: str, logsource: 
             unknown = selected - known_ids
             translated.update(unknown)
             if not unknown and translated >= target_ids and len(block) > 1:
-                del block["EventID"]  # The injected category supplies the same restriction.
+                remove_key(block, "EventID")  # The injected category supplies the same restriction.
             else:
                 # Keep narrower scopes and event-only predicates; never emit an empty map.
                 values = sorted(translated)
@@ -570,20 +589,21 @@ class LogsourceConverter:
         if is_field_reference:
             obj[original_field] = _rename_referenced_fields(obj[original_field], self.field_map[category])
         for rewrite_filed in self.field_map[category].keys():
+            # Renaming in place keeps the key's position and comments.
             if original_field == rewrite_filed:
                 new_key = self.field_map[category][original_field]
-                val = convert_special_val(new_key, obj.pop(original_field))
-                obj[new_key] = val
+                val = convert_special_val(new_key, obj[original_field])
+                rename_key(obj, original_field, new_key, val)
             elif original_field.startswith(rewrite_filed) and original_field.replace(rewrite_filed, "")[0] == "|":
                 new_key = self.field_map[category][rewrite_filed] + original_field.replace(rewrite_filed, "")
-                val = obj.pop(original_field)
+                val = obj[original_field]
                 if not is_field_reference:
                     val = convert_special_val(self.field_map[category][rewrite_filed], val)
-                obj[new_key] = val
+                rename_key(obj, original_field, new_key, val)
         for k, v in obj.copy().items():
             if k == "SubjectUserName":
-                obj[k] = re.sub(r".*\\", "", v)
-                obj["SubjectDomainName"] = re.sub(r"\\.*", "", v)
+                obj[k] = restyle(v, re.sub(r".*\\", "", v))
+                obj["SubjectDomainName"] = restyle(v, re.sub(r"\\.*", "", v))
             else:
                 obj[k] = v
 
@@ -633,7 +653,7 @@ class LogsourceConverter:
             if correlation_type in ["event_count", "value_count"]:
                 new_obj = copy.deepcopy(obj)
                 if 'ruleType' not in new_obj:
-                    new_obj['ruletype'] = 'Sigma'
+                    add_last(new_obj, 'ruletype', 'Sigma')
                 self.sigma_converted.append((False, new_obj))
             else:
                 LOGGER.error(f"This rule has unsupported correlation type:[{correlation_type}]. Conversion skipped.")
@@ -654,7 +674,7 @@ class LogsourceConverter:
         if not logsources:
             new_obj = copy.deepcopy(obj)
             if "ruleType" not in new_obj:
-                new_obj['ruletype'] = 'Sigma'
+                add_last(new_obj, 'ruletype', 'Sigma')
             self.sigma_converted.append((False, new_obj))
             return []
         return logsources
@@ -663,18 +683,16 @@ class LogsourceConverter:
         new_obj = assign_uuid_for_convert_rules(obj, str(ls))
         if ls.service == "sysmon":
             if "tags" not in new_obj:
-                new_obj["tags"] = ["sysmon"]
+                add_last(new_obj, "tags", ["sysmon"])
             elif "sysmon" not in new_obj["tags"]:
-                tags = new_obj["tags"].copy()
-                tags.append("sysmon")
-                new_obj["tags"] = tags
+                new_obj["tags"] = append(new_obj["tags"], "sysmon")
         elif ls.category == "antivirus":
             new_obj['logsource']["product"] = "windows"
             new_obj['logsource']["service"] = ls.service
         if "tags" in new_obj and any('_' in tag for tag in new_obj["tags"]):
-            new_obj["tags"] = [tag.replace("_", "-") for tag in new_obj["tags"]]
+            new_obj["tags"] = like(new_obj["tags"], [restyle(tag, tag.replace("_", "-")) for tag in new_obj["tags"]])
         detection = copy.deepcopy(new_obj['detection'])
-        new_obj['detection'] = dict()
+        new_obj['detection'] = CommentedMap()
         injected_key = ls.get_identifier_for_detection(list(detection.keys()))
         new_obj['detection'][injected_key] = ls.get_detection()
         if ls.category == "wmi_event" and ls.service == "sysmon":
@@ -691,8 +709,8 @@ class LogsourceConverter:
         if native_values and ls.category == "registry_set":
             # A deletion (%%1906) has the same key and value name as a write.
             new_obj["detection"][injected_key]["OperationType"] = SET_VALUE_OPERATIONS.copy()
-        for key, val in detection.items():
-            key = re.sub(r"\.", "_", key)
+        for original_key, val in detection.items():
+            key = re.sub(r"\.", "_", original_key)
             if native_wmi:
                 try:
                     if key == "condition" and re.search(r"\|.*\bDestination\b", val):
@@ -710,6 +728,10 @@ class LogsourceConverter:
                     return None
             val = self.transform_field_recursive(ls.category, val, ls.need_field_conversion())
             new_obj['detection'][key] = val
+            copy_comment(detection, original_key, new_obj['detection'], key)
+        # The comments under `detection:` introduced the first Sigma selector, not the injected one.
+        if len(new_obj['detection']) > 1:
+            move_heading_comment(new_obj, 'detection', list(new_obj['detection'])[1])
         normalize_category_event_ids(new_obj['detection'], injected_key, ls)
         cond = str(new_obj['detection']['condition'])
         if (cond.endswith("selection") or "selection and " in cond) and not ls.is_detectable(new_obj['detection'], True):
@@ -721,8 +743,9 @@ class LogsourceConverter:
                 f"Error while converting rule [{self.sigma_path}]: This rule has incompatible field: {new_obj['detection']}. Conversion skipped.")
             return None
         field_map = self.field_map[ls.category] if ls.category in self.field_map else dict()
-        new_obj['detection']['condition'] = ls.get_condition(new_obj['detection']['condition'],
-                                                             list(detection.keys()), field_map)
+        condition = new_obj['detection']['condition']
+        set_value(new_obj['detection'], 'condition',
+                  restyle(condition, ls.get_condition(condition, list(detection.keys()), field_map)))
         if ls.event_id is not None and _condition_values(new_obj['detection'], ("EventID",), numeric=True) == frozenset():
             LOGGER.error(
                 f"Error while converting rule [{self.sigma_path}]: "
@@ -730,21 +753,22 @@ class LogsourceConverter:
             return None
         if ls.need_field_conversion() and "fields" in new_obj:
             fields = new_obj['fields']
-            converted_fields = [field_map[f] for f in fields if f in field_map]
+            # Converted fields come first; each keeps its comments.
+            converted_fields = [(i, restyle(f, field_map[f])) for i, f in enumerate(fields) if f in field_map]
             if native_values and "TargetObject" in fields and "ObjectValueName" not in fields:
-                converted_fields.append("ObjectValueName")
-            not_converted_fields = [f for f in fields if f not in field_map]
-            new_obj['fields'] = converted_fields + not_converted_fields
+                converted_fields.append((None, "ObjectValueName"))
+            not_converted_fields = [(i, f) for i, f in enumerate(fields) if f not in field_map]
+            new_obj['fields'] = rebuild(fields, converted_fields + not_converted_fields)
         convert_service_fields(new_obj, ls)
         if "ruletype" not in new_obj:
-            new_obj['ruletype'] = 'Sigma'
+            add_last(new_obj, 'ruletype', 'Sigma')
         return new_obj
 
     def convert(self):
         """
         logsourceのcategory/serviceをlogsource_mapに基づき変換し、変換後の内容でdetectionブロックを更新する
         """
-        obj_list = create_obj(base_dir=None, file_name=self.sigma_path)
+        obj_list = create_obj(base_dir=None, file_name=self.sigma_path, preserve_quotes=True)
         for obj in obj_list:
             normalize_rule_condition(obj)
         if len(obj_list) == 1:
@@ -763,7 +787,7 @@ class LogsourceConverter:
             # correlationルールかつ複数YAMLの場合の変換
             correlation = obj_list.pop(0)
             if "ruletype" not in correlation:
-                correlation['ruletype'] = "Sigma"
+                add_last(correlation, 'ruletype', "Sigma")
             sysmon_converted = [correlation]
             builtin_converted = [correlation]
             sysmon_uuid_list = []
@@ -850,9 +874,10 @@ def build_out_path(base_dir: str, out_dir: str, sigma_path: str, sysmon: bool) -
     return out_dir + '/builtin' + new_path
 
 
-def create_obj(base_dir: Optional[str], file_name: str) -> list[dict]:
+def create_obj(base_dir: Optional[str], file_name: str, preserve_quotes: bool = False) -> list[dict]:
     """
     ymlファイルを読み込み、dictを作成
+    preserve_quotes: keep the quotes of a Sigma rule's strings in the converted rule
     """
     if base_dir:
         file_path = Path(base_dir).joinpath(file_name)
@@ -864,6 +889,7 @@ def create_obj(base_dir: Optional[str], file_name: str) -> list[dict]:
     try:
         with open(file_path, encoding="utf-8") as f:
             yaml = ruamel.yaml.YAML()
+            yaml.preserve_quotes = preserve_quotes
             d = list(yaml.load_all(f))
             LOGGER.debug(f"loading yaml [{file_path}] done successfully.")
             return d
