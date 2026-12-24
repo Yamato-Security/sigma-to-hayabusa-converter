@@ -102,5 +102,7 @@ fieldmappings_network:
 fieldmappings_antivirus:
     Signature: ThreatName
     Filename: Path
+# wmi_fields.py scopes Destination to the command or inline script inside
+# the consumer definition. The same 5861 field also contains the filter.
 fieldmappings_wmi:
     Destination: UserDataPossibleCause

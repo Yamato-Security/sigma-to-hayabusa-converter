@@ -20,6 +20,7 @@ from typing import Union, Optional
 import ruamel.yaml
 
 from registry_fields import convert_registry_selector
+from wmi_fields import convert_wmi_selector
 
 FORMAT = '[%(levelname)-2s:%(filename)s:%(lineno)d] %(message)s'
 logging.basicConfig(format=FORMAT, level=logging.INFO)
@@ -690,6 +691,15 @@ class LogsourceConverter:
         new_obj['detection'] = dict()
         injected_key = ls.get_identifier_for_detection(list(detection.keys()))
         new_obj['detection'][injected_key] = ls.get_detection()
+        if ls.category == "wmi_event" and ls.service == "sysmon":
+            # Only event 20 has Destination. Exclusions and mixed OR branches
+            # must still see filters and bindings. Respect explicit event IDs.
+            keys = get_terminal_keys_recursive(detection)
+            destinations = {k for k in keys if k.partition("|")[0] == "Destination" and "exists" not in k.split("|")}
+            explicit_id = any(k.partition("|")[0] == "EventID" for k in keys)
+            if not explicit_id and _condition_values(detection, destinations) is not None:
+                new_obj["detection"][injected_key]["EventID"] = 20
+        native_wmi = ls.category == "wmi_event" and ls.event_id == 5861
         native_values = (ls.category in ("registry_set", "registry_event") and
                          ls.channel == "Security" and ls.event_id == 4657)
         if native_values and ls.category == "registry_set":
@@ -697,6 +707,15 @@ class LogsourceConverter:
             new_obj["detection"][injected_key]["OperationType"] = SET_VALUE_OPERATIONS.copy()
         for key, val in detection.items():
             key = re.sub(r"\.", "_", key)
+            if native_wmi:
+                try:
+                    if key == "condition" and re.search(r"\|.*\bDestination\b", val):
+                        raise ValueError("Cannot aggregate the embedded consumer action")
+                    if key not in ("condition", "timeframe"):
+                        val = convert_wmi_selector(val, self.field_map[ls.category])
+                except ValueError as err:
+                    LOGGER.warning(f"Skipping WMI 5861 conversion for [{self.sigma_path}]: {err}")
+                    return None
             if native_values and key not in ("condition", "timeframe"):
                 try:
                     val = convert_registry_selector(val, self.field_map[ls.category])

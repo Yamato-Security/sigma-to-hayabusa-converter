@@ -1,3 +1,4 @@
+from base64 import b64encode
 from unittest import TestCase
 from tempfile import TemporaryDirectory
 
@@ -438,6 +439,123 @@ class CategoryConversion:
             obj["fields"] = fields
         logsource = next(ls for ls in self.logs[category] if ls.service == service)
         return LogsourceConverter("eventid-regression.yml", {}, self.fields).convert_rule(obj, logsource)
+
+
+class TestWmiConsumers(CategoryConversion, TestCase):
+    @staticmethod
+    def binding(value, script=False, query="SELECT * FROM Example", name="Example"):
+        # Representative 5861 MOF. The labels between instances may be localized.
+        consumer, action = (("ActiveScriptEventConsumer", "ScriptText") if script else
+                            ("CommandLineEventConsumer", "CommandLineTemplate"))
+        return (
+            'Filter: instance of __EventFilter { CreatorSID = {1, 2}; '
+            f'Query = "{query}"; }};\nコンシューマー: instance of {consumer}\n'
+            f'{{ Name = "{name}"; {action} = "{value}"; CreatorSID = {{1, 2}}; }};'
+        )
+
+    def native(self, selector):
+        result = self.convert({"selection": selector, "condition": "selection"}, "wmi_event", "wmi")
+        self.assertEqual(result["detection"]["wmi_event"], {
+            "Channel": "Microsoft-Windows-WMI-Activity/Operational", "EventID": 5861,
+        })
+        return result["detection"]["selection"]
+
+    def test_sysmon_requires_positive_destination_on_every_branch(self):
+        action = {"Destination|contains": "WScript.Shell"}
+        encoded = {"Destination|base64offset|contains": ["WriteProcessMemory"]}
+        query = {"Query|contains": "Example"}
+        for condition, selectors, expected in [
+            ("action", {"action": [action, encoded]}, 20),
+            ("action and not excluded", {"action": action, "excluded": query}, 20),
+            ("1 of sel_*", {"sel_one": action, "sel_two": encoded}, 20),
+            ("selection", {"selection": [action, query]}, [19, 20, 21]),
+            ("action or query", {"action": action, "query": query}, [19, 20, 21]),
+            ("query and not action", {"action": action, "query": query}, [19, 20, 21]),
+            ("selection", {"selection": {"Destination|exists": "false"}}, [19, 20, 21]),
+        ]:
+            with self.subTest(condition=condition, selectors=selectors):
+                result = self.convert(dict(selectors, condition=condition), "wmi_event", "sysmon")["detection"]
+                self.assertEqual(result["wmi_event"]["EventID"], expected)
+                self.assertEqual({k: result[k] for k in selectors}, selectors)
+
+    def test_action_is_separate_from_filter_name_and_other_properties(self):
+        regex = self.native({"Destination|contains": ["WScript.Shell", " -nop "]})["UserDataPossibleCause|re"]
+        fake = r'instance of CommandLineEventConsumer { CommandLineTemplate = \"WScript.Shell\"; };'
+        for script in (True, False):
+            with self.subTest(script=script):
+                self.assertRegex(self.binding('test -NOP option', script), regex)
+                self.assertRegex(self.binding('foo \\";{}\\"\nWSCRIPT.SHELL', script), regex)
+                self.assertNotRegex(self.binding("example", script, query=fake, name="WScript.Shell"), regex)
+                self.assertNotRegex(self.binding("WScriptXSHELL", script), regex)
+                truncated = self.binding("WScript.Shell", script).partition('Shell"')[0] + "Shell"
+                self.assertNotRegex(truncated, regex)
+        for source, replacement in [("CommandLineTemplate", "ExecutablePath"),
+                                    ("CommandLineTemplate", "ScriptText"),
+                                    ("CommandLineEventConsumer", "OtherConsumer")]:
+            self.assertNotRegex(self.binding("WScript.Shell").replace(source, replacement), regex)
+        self.assertNotRegex(self.binding("WScript.Shell", True).replace("ScriptText", "ScriptFileName"), regex)
+
+    def test_all_terms_match_the_same_action_in_any_order(self):
+        terms = ["new-object", "net.webclient", ".downloadfile"]
+        selectors = self.native([{"Destination|contains|all": terms}, {"Destination|contains": "example"}])
+        regexes = selectors[0]["UserDataPossibleCause|all|re"]
+        self.assertEqual(len(regexes), 3)
+        self.assertIn("UserDataPossibleCause|re", selectors[1])
+        hit = self.binding(".DownloadFile\nNew-Object Net.WebClient")
+        split = self.binding("new-object", name=".downloadfile", query="net.webclient")
+        self.assertTrue(all(re.search(pattern, hit) for pattern in regexes))
+        self.assertFalse(all(re.search(pattern, split) for pattern in regexes))
+
+    def test_encoded_actions_match_all_three_offsets_case_sensitively(self):
+        indicators = ["WriteProcessMemory", "This program cannot be run in DOS mode",
+                      "This program must be run under Win32"]
+        regex = self.native({"Destination|base64offset|contains": indicators})["UserDataPossibleCause|re"]
+        for indicator in indicators:
+            for offset in range(3):
+                with self.subTest(indicator=indicator, offset=offset):
+                    text = b64encode(b"x" * offset + indicator.encode() + b"tail").decode()
+                    self.assertRegex(self.binding(text, script=True), regex)
+                    self.assertNotRegex(self.binding(text.swapcase()), regex)
+                    self.assertNotRegex(self.binding("example", query=text), regex)
+
+    def test_match_boundaries_escaping_and_exclusions(self):
+        exact = self.native({"Destination": "Example"})["UserDataPossibleCause|re"]
+        self.assertRegex(self.binding("EXAMPLE"), exact)
+        self.assertNotRegex(self.binding("EXAMPLE suffix"), exact)
+        self.assertNotRegex(self.binding("prefix EXAMPLE"), exact)
+        selection = {"Destination|startswith": 'start "a"'}
+        excluded = {"Destination|endswith|cased": r'\End'}
+        rule = {"selection": selection, "excluded": excluded, "condition": "selection and not excluded"}
+        result = self.convert(rule, "wmi_event", "wmi", ["Computer", "Destination"])
+        self.assertEqual(result["fields"], ["UserDataPossibleCause", "Computer"])
+        detection = result["detection"]
+        self.assertEqual(detection["condition"], "wmi_event and (selection and not excluded)")
+        start = detection["selection"]["UserDataPossibleCause|re"]
+        end = detection["excluded"]["UserDataPossibleCause|re"]
+        self.assertRegex(self.binding(r'START \"a\" test'), start)
+        self.assertNotRegex(self.binding(r'prefix START \"a\"'), start)
+        self.assertRegex(self.binding(r'path\\End'), end)
+        self.assertNotRegex(self.binding(r'path\\End suffix'), end)
+        self.assertNotRegex(self.binding(r'path\\end'), end)
+
+    def test_unsafe_native_predicates_do_not_fall_back_to_the_entire_binding(self):
+        for selector in [
+            {"Destination|re": "abc"}, {"Destination|contains": "*abc*"},
+            {"Destination|contains|base64offset": "abc"},
+            {"Destination|contains": ["abc", None]}, {"Destination|exists": True},
+            {"Destination|contains": "abc", "Destination|startswith": "def"},
+            {"Destination|fieldref": "Computer"}, {"Computer|fieldref": "Destination"},
+            {"Operation": "Deleted"}, {"Query|contains": "example"},
+        ]:
+            with self.subTest(selector=selector):
+                rule = {"selection": selector, "condition": "selection"}
+                self.assertIsNone(self.convert(rule, "wmi_event", "wmi"))
+                self.assertIsNotNone(self.convert(rule, "wmi_event", "sysmon"))
+        rule = {"selection": {"Destination|contains": "a"}, "exclude": {"User": "SYSTEM"},
+                "condition": "selection and not exclude"}
+        self.assertIsNone(self.convert(rule, "wmi_event", "wmi"))
+        rule = {"selection": {"Destination|contains": "a"}, "condition": "selection | count() by Destination > 1"}
+        self.assertIsNone(self.convert(rule, "wmi_event", "wmi"))
 
 
 class TestCategoryEventIDRestrictions(CategoryConversion, TestCase):

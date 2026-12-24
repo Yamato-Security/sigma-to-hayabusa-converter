@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- `wmi_event` のスクリプト検知ルール 2 件の検索対象を、Sysmon 20 と WMI-Activity 5861 のコンシューマーに設定された処理に絞った。フィルターのクエリやオブジェクト名だけにキーワードが含まれる場合の誤検知を防ぐ。日英両方のフィールド比較表も追加した。(@YamatoSecurity)
 - `|fieldref`、`|equalsfield`、`|startswithfield`、`|endswithfield` の値に指定されたフィールドも、キーと同じように変換先イベントとの互換性を確認するようにした。`Image|fieldref: OriginalFileName` のように Sysmon にしかないフィールドと比較する `process_creation` ルールから、一致することのない、または除外条件が機能しないセキュリティログのイベント ID 4688 用ルールを出力しないようにした。(#63) (@and910805)
 
 ## 2026/12/23
