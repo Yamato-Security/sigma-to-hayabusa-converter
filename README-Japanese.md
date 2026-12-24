@@ -49,6 +49,7 @@
             - [グループポリシーで有効化](#グループポリシーで有効化)
             - [コマンドラインで有効化](#コマンドラインで有効化)
     - [レジストリ値の変更](#レジストリ値の変更)
+    - [WMI イベントの永続的な購読](#wmi-イベントの永続的な購読)
 - [Sigmaルール作成のアドバイス](#Sigmaルール作成のアドバイス)
 - [変換前のSigmaルール](#変換前のSigmaルール)
 - [実行環境](#実行環境)
@@ -241,7 +242,8 @@ process_creation:
 | **registry_set**             | security            | 4657                                            |
 | sysmon_error                 | sysmon              | 255                                             |
 | sysmon_status                | sysmon              | 4, 16                                           |
-| wmi_event                    | sysmon              | 19, 20, 21                                      |
+| **wmi_event**                | sysmon              | 19, 20, 21                                      |
+| **wmi_event**                | wmi                 | 5861                                            |
 
 #### Categoryフィールドの課題
 
@@ -545,6 +547,27 @@ Sysmon のイベント ID 13 は、レジストリキーのパスと値名を連
 
 イベント ID 4657 を記録するには、**レジストリの監査**で成功の監査を有効にし、対象キーのシステムアクセス制御リスト（SACL）で**値の設定**を監査する。
 Sysmon に値の変更が記録されても、セキュリティログには対応するイベントが残らない場合がある。
+
+## WMI イベントの永続的な購読
+
+WMI では、**フィルター**で処理を実行する条件を定め、**コンシューマー**で処理の内容を定める。
+この 2 つを**関連付ける**ことで、条件を満たしたときに処理が実行される。
+[Sysmon](https://learn.microsoft.com/ja-jp/sysinternals/downloads/sysmon#event-id-19-wmievent-wmieventfilter-activity-detected) はフィルター、コンシューマー、関連付けをそれぞれイベント ID 19、20、21 に記録する。
+Windows 標準の `Microsoft-Windows-WMI-Activity/Operational` は永続的な購読の関連付けをイベント ID 5861 に記録する。
+両方のログの記録例は [Issue #12](https://github.com/Yamato-Security/sigma-to-hayabusa-converter/issues/12) を参照。
+
+![Windows 標準の WMI-Activity 5861 と Sysmon 19、20、21 のフィールド比較](images/wmi_event_comparison_ja.png)
+
+[WMI コンシューマーのスクリプトを検知する 2 つの Sigma ルール](https://github.com/SigmaHQ/sigma/tree/master/rules/windows/wmi_event) は `Destination` を使う。コンバーターは各ルールから次の 2 種類を生成する。
+
+- **Sysmon 20** にだけ `Destination` がある。どの検知条件でもこのフィールドが必須で、元のルールにイベント ID の指定がない場合は、対象を 20 に絞る。フィルターや関連付けだけでも成立する OR 条件があれば、対象を絞らない。
+- **WMI-Activity 5861** の `UserDataPossibleCause` にはフィルターとコンシューマーの両方の定義が入る。生成した正規表現で、`CommandLineEventConsumer` の `CommandLineTemplate` または `ActiveScriptEventConsumer` の `ScriptText` の引用符内だけを検索する。フィルターのクエリ、名前、外部ファイルのパスだけにキーワードがあっても検知しない。全語一致の場合は、すべての語が同じ処理の中に含まれる必要がある。Base64 の照合では大文字と小文字を区別し、開始位置のずれを考慮して 3 パターンを検索する。
+
+比較表には手動での確認が必要な項目も含まれる。例えば、5861 には Sysmon の `Operation` に相当するフィールドがない。
+このような条件や、正しく変換できない `Destination` の修飾子がある場合は、Windows 標準ログ用のルールの生成を見送る。
+Sysmon 19 または 20 だけを対象とするルールは 5861 に変換しない。`service: wmi` のルールは元のイベント ID を維持する。
+
+検知結果から分かるのは処理が設定されたことまで。実際に実行されたかどうかは、同じ端末のプロセス作成ログやスクリプトのログで確認する。
 
 # Sigmaルール作成のアドバイス
 

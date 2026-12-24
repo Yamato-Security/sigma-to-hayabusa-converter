@@ -49,6 +49,7 @@
       - [Enabling with group policy](#enabling-with-group-policy-1)
       - [Enabling on the command line](#enabling-on-the-command-line-1)
   - [Registry value changes](#registry-value-changes)
+  - [WMI event subscriptions](#wmi-event-subscriptions)
 - [Sigma rule writing advice](#sigma-rule-writing-advice)
 - [Pre-converted Sigma rules](#pre-converted-sigma-rules)
 - [Tool Environment](#tool-environment)
@@ -241,7 +242,8 @@ process_creation:
 | **registry_set**             | security            | 4657                                            |
 | sysmon_error                 | sysmon              | 255                                             |
 | sysmon_status                | sysmon              | 4, 16                                           |
-| wmi_event                    | sysmon              | 19, 20, 21                                      |
+| **wmi_event**                | sysmon              | 19, 20, 21                                      |
+| **wmi_event**                | wmi                 | 5861                                            |
 
 #### Category field challenges
 
@@ -550,6 +552,38 @@ value name, `(Empty)` to empty data and `Binary Data` to the binary type (`%%187
 To generate 4657, enable successful **Audit Registry** events and audit **Set Value**
 on the relevant key's system access control list (SACL). A value change can appear
 in Sysmon even if Windows did not record a corresponding Security event.
+
+## WMI event subscriptions
+
+A WMI **filter** defines when to act. A **consumer** defines what to do. A
+**binding** connects them. [Sysmon](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon#event-id-19-wmievent-wmieventfilter-activity-detected)
+records these separately in events 19, 20 and 21. Windows records the permanent
+binding in `Microsoft-Windows-WMI-Activity/Operational` event 5861. See the
+[paired examples in issue #12](https://github.com/Yamato-Security/sigma-to-hayabusa-converter/issues/12).
+
+![Windows WMI-Activity 5861 fields compared with Sysmon 19, 20 and 21](images/wmi_event_comparison.png)
+
+The two [Sigma consumer scripting rules](https://github.com/SigmaHQ/sigma/tree/master/rules/windows/wmi_event)
+use `Destination`. The converter produces two versions of each rule.
+
+- **Sysmon 20** carries `Destination`. The converter narrows the event IDs to 20
+  when every matching branch requires this field and the rule supplies no explicit
+  ID. An alternative branch that can match a filter or binding keeps the wider scope.
+- **WMI-Activity 5861** includes both definitions in `UserDataPossibleCause`.
+  The generated regular expressions search only the quoted `CommandLineTemplate`
+  of a `CommandLineEventConsumer` or the inline `ScriptText` of an
+  `ActiveScriptEventConsumer`. A keyword in a filter query, name or file path
+  alone cannot trigger these rules. All required terms must appear in the action.
+  Encoded indicators retain the three case-sensitive Base64 alignments.
+
+The diagram also shows fields that require manual interpretation. For example,
+5861 has no Sysmon `Operation` field. The converter skips the built-in version
+when it cannot safely translate such a condition or a `Destination` modifier.
+An explicit Sysmon 19 or 20 restriction alone does not map to 5861. The separate
+`service: wmi` rules keep their own event IDs.
+
+A match identifies a configured action. To confirm execution, check for a
+corresponding process creation or script log on the same computer.
 
 # Sigma rule writing advice
 
