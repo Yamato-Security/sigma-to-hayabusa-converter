@@ -929,3 +929,67 @@ level: low
         self.assertIn("NewProcessName|fieldref: ParentProcessName\n", outputs["builtin"])
         self.assertNotIn("ParentImage", outputs["builtin"])
         self.assertIn("Image|fieldref: ParentImage\n", outputs["sysmon"])
+
+
+class TestIncompatibleFieldReferences(CategoryConversion, TestCase):
+    def assert_skipped(self, detection, category="process_creation", service="security"):
+        with self.assertLogs(level="ERROR") as logs:
+            self.assertIsNone(self.convert(detection, category, service))
+        self.assertIn("incompatible field", logs.output[0])
+
+    def test_reference_to_a_sysmon_only_field_skips_the_security_rule(self):
+        for selection in [{"Image|fieldref": "OriginalFileName"},
+                          {"CommandLine|endswithfield": "ParentCommandLine"},
+                          {"User|equalsfield": "ParentUser"},
+                          {"Image|fieldref|startswith": "CurrentDirectory"}]:
+            with self.subTest(selection=selection):
+                self.assert_skipped({"selection": selection, "condition": "selection"})
+
+    def test_reference_in_a_negated_filter_skips_the_security_rule(self):
+        self.assert_skipped({"selection": {"CommandLine|contains": "x"}, "filter": {"User|fieldref": "ParentUser"},
+                             "condition": "selection and not filter"})
+
+    def test_sysmon_rule_is_kept(self):
+        detection = {"selection": {"Image|fieldref": "OriginalFileName"}, "condition": "selection"}
+        result = self.convert(detection, "process_creation", "sysmon")
+        self.assertEqual(result["detection"]["selection"], detection["selection"])
+
+    def test_reference_to_a_security_only_field_skips_the_sysmon_rule(self):
+        self.assert_skipped({"selection": {"Image|fieldref": "NewProcessName"}, "condition": "selection"},
+                            service="sysmon")
+
+    def test_references_with_a_security_counterpart_are_kept(self):
+        for selection in [{"Image|fieldref": "ParentImage"}, {"CommandLine|endswithfield": "Image"},
+                          {"Image|fieldref": "CommandLine"}, {"ParentProcessId|equalsfield": "ProcessId"}]:
+            with self.subTest(selection=selection):
+                self.assertIsNotNone(self.convert({"selection": selection, "condition": "selection"},
+                                                  "process_creation"))
+
+    def test_literal_values_that_look_like_field_names_are_not_checked(self):
+        self.assertIsNotNone(self.convert({"selection": {"CommandLine|contains": "OriginalFileName"},
+                                           "condition": "selection"}, "process_creation"))
+
+    def test_alternatives_need_only_one_usable_reference(self):
+        listed = {"selection": {"Image|fieldref": ["OriginalFileName", "ParentImage"]}, "condition": "selection"}
+        self.assertIsNotNone(self.convert(listed, "process_creation"))
+        self.assert_skipped({"selection": {"Image|fieldref": ["OriginalFileName", "ParentUser"]},
+                             "condition": "selection"})
+        maps = [{"Image|fieldref": "OriginalFileName"}, {"Image|endswith": "\\cmd.exe"}]
+        self.assertIsNotNone(self.convert({"selection": maps, "condition": "selection"}, "process_creation"))
+        self.assert_skipped({"selection": maps[:1], "condition": "selection"})
+
+    def test_usable_reference_does_not_hide_an_incompatible_key(self):
+        self.assert_skipped({"selection": [{"OriginalFileName": "cmd.exe", "CommandLine|endswithfield": "Image"}],
+                             "condition": "selection"})
+
+    def test_other_checked_categories(self):
+        self.assert_skipped({"selection": {"SourceIp|fieldref": "DestinationHostname"}, "condition": "selection"},
+                            "network_connection")
+        self.assert_skipped({"selection": {"Image|fieldref": "NewName"}, "condition": "selection"}, "registry_set")
+
+    def test_quantified_filters_are_still_not_checked(self):
+        # Same as for keys: only "selection" is checked when the condition uses "1 of".
+        for filters in [{"ParentUser": "x"}, {"User|fieldref": "ParentUser"}]:
+            with self.subTest(filters=filters):
+                self.assertIsNotNone(self.convert({"selection": {"Image|endswith": "\\cmd.exe"}, "filter_main": filters,
+                                                   "condition": "selection and not 1 of filter_*"}, "process_creation"))

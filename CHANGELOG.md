@@ -5,6 +5,7 @@ Changes are listed by the date they were merged into `main`. hayabusa-rules conv
 ## Unreleased
 
 - Limit the two `wmi_event` scripting rules to Sysmon 20 and the configured consumer action in WMI-Activity 5861. This prevents matches caused by a keyword in a filter query or object name alone. Add a field comparison in English and Japanese. (@YamatoSecurity)
+- Check fields named in `|fieldref`, `|equalsfield`, `|startswithfield` and `|endswithfield` values for compatibility with the target event, the same way as keys. A `process_creation` rule that compares with a Sysmon-only field, such as `Image|fieldref: OriginalFileName`, no longer produces a Security 4688 rule that can never match or whose exclusion never applies. (#63) (@and910805)
 
 ## 2026/12/23
 
