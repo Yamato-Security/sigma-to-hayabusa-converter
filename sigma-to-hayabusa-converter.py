@@ -553,6 +553,10 @@ def normalize_category_event_ids(detection: dict, injected_key: str, logsource: 
                 block["EventID"] = values if isinstance(original, list) or len(values) > 1 else values[0]
 
 
+class SubjectUserNameConversionError(ValueError):
+    pass
+
+
 @dataclass(frozen=True)
 class LogsourceConverter:
     sigma_path: str
@@ -582,8 +586,23 @@ class LogsourceConverter:
                 obj[new_key] = val
         for k, v in obj.copy().items():
             if k == "SubjectUserName":
-                obj[k] = re.sub(r".*\\", "", v)
-                obj["SubjectDomainName"] = re.sub(r"\\.*", "", v)
+                if v is None:
+                    obj[k] = None
+                elif isinstance(v, str):
+                    obj[k] = re.sub(r".*\\", "", v)
+                    if "\\" in v:
+                        obj["SubjectDomainName"] = re.sub(r"\\.*", "", v)
+                elif isinstance(v, list):
+                    if not all(isinstance(item, str) for item in v):
+                        raise SubjectUserNameConversionError("SubjectUserName list contains a non-string value")
+                    has_domain = ["\\" in item for item in v]
+                    if any(has_domain) and not all(has_domain):
+                        raise SubjectUserNameConversionError("SubjectUserName list mixes users with and without a domain")
+                    obj[k] = [re.sub(r".*\\", "", item) for item in v]
+                    if any(has_domain):
+                        obj["SubjectDomainName"] = [re.sub(r"\\.*", "", item) for item in v]
+                else:
+                    raise SubjectUserNameConversionError(f"Unsupported SubjectUserName value: {v!r}")
             else:
                 obj[k] = v
 
@@ -752,9 +771,13 @@ class LogsourceConverter:
             if not logsources:
                 return  # ログソースマッピングにないcategory/serviceのため、変換処理はスキップ
             for ls in logsources:
-                new_obj = self.convert_rule(obj_list[0], ls)
+                try:
+                    new_obj = self.convert_rule(obj_list[0], ls)
+                except Exception as err:
+                    LOGGER.error(f"Error while converting rule [{self.sigma_path}] for [{ls}]: {err}")
+                    continue
                 if not new_obj:
-                    return
+                    continue
                 if ls.service == "sysmon":
                     self.sigma_converted.append((True, new_obj))
                 else:
@@ -773,9 +796,13 @@ class LogsourceConverter:
                 if not logsources:
                     return  # ログソースマッピングにないcategory/serviceのため、変換処理はスキップ
                 for ls in logsources:
-                    new_obj = self.convert_rule(obj, ls)
+                    try:
+                        new_obj = self.convert_rule(obj, ls)
+                    except Exception as err:
+                        LOGGER.error(f"Error while converting rule [{self.sigma_path}] for [{ls}]: {err}")
+                        continue
                     if not new_obj:
-                        return
+                        continue
                     if ls.service == "sysmon":
                         if "id" in new_obj:
                             sysmon_uuid_list.append(new_obj["id"])
