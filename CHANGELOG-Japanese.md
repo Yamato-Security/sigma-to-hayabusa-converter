@@ -2,6 +2,10 @@
 
 変更点は `main` にマージされた日付ごとに記載する。hayabusa-rules は毎日、最新の `main` で Sigma ルールを変換するため、変更は次のルール更新から反映される。新しい項目は `## Unreleased` の下に追加し、プルリクエストをマージするときに見出しを日付に置き換える。
 
+## Unreleased
+
+- `wmi_event` のスクリプト検知ルール 2 件の検索対象を、Sysmon 20 と WMI-Activity 5861 のコンシューマーに設定された処理に絞った。フィルターのクエリやオブジェクト名だけにキーワードが含まれる場合の誤検知を防ぐ。日英両方のフィールド比較表も追加した。(@YamatoSecurity)
+
 ## 2026/12/23
 
 - カテゴリ変換におけるフィールド参照を修正。`|fieldref`、`|equalsfield`、`|startswithfield`、`|endswithfield` の値に指定されたフィールド名も、キーと同じマッピングで変換するようにした。これにより、セキュリティログのイベント ID 4688 用のルールは、Sysmon にしかない `ParentImage` ではなく `NewProcessName|fieldref: ParentProcessName` で比較する。参照先のフィールド名をリテラル値として変換しないようにした。(#60) (@and910805)

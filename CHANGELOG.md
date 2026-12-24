@@ -2,6 +2,10 @@
 
 Changes are listed by the date they were merged into `main`. hayabusa-rules converts the Sigma rules with the latest `main` every day, so a change takes effect with the next rule update. Add new entries under `## Unreleased`, and replace that heading with the date when the pull request is merged.
 
+## Unreleased
+
+- Limit the two `wmi_event` scripting rules to Sysmon 20 and the configured consumer action in WMI-Activity 5861. This prevents matches caused by a keyword in a filter query or object name alone. Add a field comparison in English and Japanese. (@YamatoSecurity)
+
 ## 2026/12/23
 
 - Fix field references in category conversions. The field named in the value of `|fieldref`, `|equalsfield`, `|startswithfield` or `|endswithfield` is now renamed with the same mapping as the key, so a Security 4688 rule compares `NewProcessName|fieldref: ParentProcessName` instead of the Sysmon-only `ParentImage`. Referenced field names are no longer rewritten as literal values. (#60) (@and910805)
