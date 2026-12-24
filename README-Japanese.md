@@ -394,7 +394,9 @@ detection:
 
 # 変換の制限
 
-現在のところ、唯一の[バグ](https://github.com/Yamato-Security/sigma-to-hayabusa-converter/issues/2)は、Sigmaルールのコメント行が、ソースコードに続くコメントでない限り、出力されたルールに含まれないことです。
+変換後のルールには、Sigmaルールのコメントと引用符がそのまま残ります（[#2](https://github.com/Yamato-Security/sigma-to-hayabusa-converter/issues/2)）。フィールド名を変更する場合（例: `Security 4688`用に`Image`を`NewProcessName`に変更）や、値を書き換える場合（例: `Security 4657`用にレジストリのパスを`ObjectName`と`ObjectValueName`に分割）でも、コメントは説明している行に付いたまま出力されます。書き換えた値には、元の値と同じ引用符が付きます。
+
+ただし、ダブルクォートで囲んだ文字列のエスケープシーケンス（`"\u0410"`など）は、それが表す文字（`"А"`など）として出力されます。
 
 # Sysmonとビルトインイベントの比較およびルール変換
 

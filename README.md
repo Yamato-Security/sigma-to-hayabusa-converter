@@ -394,7 +394,9 @@ Before explaining in details on how we convert specific categories, we will expl
 
 # Conversion limitations
 
-There is only one [bug](https://github.com/Yamato-Security/sigma-to-hayabusa-converter/issues/2) at the moment in that comment lines in Sigma rules will not included in the outputted rules unless the comments follow some source code.
+The converted rules keep the comments and quotes of the Sigma rules ([#2](https://github.com/Yamato-Security/sigma-to-hayabusa-converter/issues/2)). A comment stays with the line it describes, even when a field is renamed (for example, `Image` to `NewProcessName` for `Security 4688`) or a value is rewritten (for example, a registry path split into `ObjectName` and `ObjectValueName` for `Security 4657`). A rewritten value keeps the quotes of the value it came from.
+
+One limitation remains: escape sequences in double-quoted strings, such as `"\u0410"`, are written as the characters they stand for, such as `"А"`.
 
 # Sysmon and built-in event comparison and rule conversion
 

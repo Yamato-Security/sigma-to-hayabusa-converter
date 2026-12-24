@@ -1,3 +1,4 @@
+import io
 from base64 import b64encode
 from unittest import TestCase
 from tempfile import TemporaryDirectory
@@ -929,3 +930,327 @@ level: low
         self.assertIn("NewProcessName|fieldref: ParentProcessName\n", outputs["builtin"])
         self.assertNotIn("ParentImage", outputs["builtin"])
         self.assertIn("Image|fieldref: ParentImage\n", outputs["sysmon"])
+
+
+class TestCommentsAndQuotes(CategoryConversion, TestCase):
+    """A converted rule keeps the comments and quotes of the Sigma rule (issue #2)."""
+
+    def dump(self, rule, category="process_creation", service="security"):
+        logsource = next(ls for ls in self.logs[category] if ls.service == service)
+        with TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir, "rule.yml")
+            path.write_text(rule, encoding="utf-8")
+            converter = LogsourceConverter(str(path), {category: [logsource]}, self.fields)
+            converter.convert()
+            return converter.dump_yml("", temp_dir)[0][1]
+
+    @staticmethod
+    def section(output, start, end):
+        return output[output.index(start):output.index(end)]
+
+    def test_comment_under_detection_and_quotes_survive_field_renames(self):
+        rule = """\
+title: Ping and copy
+id: ded2b07a-d12f-4284-9b76-653e37b6c8b0
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    # Note: about Sysmon
+    selection_cmd:
+        - Image|endswith: '\\cmd.exe'
+        - OriginalFileName: 'Cmd.Exe'
+    selection_action:
+        CommandLine|contains|all:
+            - 'ping' # Covers "ping" and "ping.exe"
+            - "copy "
+    condition: all of selection_*
+"""
+        expected = """\
+detection:
+    process_creation:
+        EventID: 4688
+        Channel: Security
+    # Note: about Sysmon
+    selection_cmd:
+        - NewProcessName|endswith: '\\cmd.exe'
+        - OriginalFileName: 'Cmd.Exe'
+    selection_action:
+        CommandLine|contains|all:
+            - 'ping' # Covers "ping" and "ping.exe"
+            - "copy "
+    condition: process_creation and (all of selection_*)
+"""
+        self.assertEqual(self.section(self.dump(rule), "detection:", "ruletype:"), expected)
+
+    def test_renamed_fields_keep_their_place_and_comments(self):
+        rule = """\
+title: Renamed fields
+id: 0d2b2a35-55a3-4d6c-8a43-6a1f4a3c9e01
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection:
+        Image|endswith: '\\a.exe' # image
+        # about the parent
+        ParentImage: 'C:\\b.exe' # parent
+        CommandLine|contains: x
+    condition: selection
+"""
+        expected = """\
+    selection:
+        NewProcessName|endswith: '\\a.exe' # image
+        # about the parent
+        ParentProcessName: 'C:\\b.exe' # parent
+        CommandLine|contains: x
+"""
+        self.assertEqual(self.section(self.dump(rule), "    selection:", "    condition:"), expected)
+
+    def test_top_level_comments_stay_with_their_lines(self):
+        rule = """\
+# A comment above the rule
+title: Top level # title
+id: 10fb649c-3600-4d37-b1e6-56ea90bb7e09 # Privileged groups
+status: test
+tags:
+    - attack.execution # tactic
+    # about the logsource
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection:
+        CommandLine|contains: 'x'
+    condition: selection
+fields:
+    - Image # the binary
+# Raise the level once the false positive rate is known
+level: medium
+"""
+        output = self.dump(rule, service="sysmon")
+        self.assertTrue(output.startswith("# A comment above the rule\ntitle: Top level # title\nid: "))
+        self.assertRegex(output, r"\nid: [0-9a-f-]{36} # Privileged groups\n")
+        self.assertIn("""\
+tags:
+    - attack.execution # tactic
+    - sysmon
+    # about the logsource
+logsource:
+""", output)
+        self.assertIn("""\
+fields:
+    - Image # the binary
+# Raise the level once the false positive rate is known
+level: medium
+""", output)
+
+    def test_registry_values_keep_their_comments_and_quotes(self):
+        rule = """\
+title: Registry comments
+id: 4b1fc5a4-0b7c-4c5f-9b62-0c7f2f3c5a11
+logsource:
+    category: registry_set
+    product: windows
+detection:
+    # heading
+    selection:
+        TargetObject|endswith: '\\Control\\Foo\\Bar' # target
+        # about the details
+        Details:
+            # first value
+            - 'DWORD (0x00000001)' # one
+            # under one
+            - 'DWORD (0x00000002)' # two
+        # about the image
+        Image|endswith: '\\x.exe' # image
+    filter:
+        TargetObject|endswith:
+            - '\\A\\Foo' # a
+            - '\\B\\Bar' # b
+        Details|contains:
+            # written once
+            - 'evil'
+    condition: selection and not filter
+"""
+        expected = """\
+    # heading
+    selection:
+        ObjectName|endswith: '\\Control\\Foo'
+        ObjectValueName: 'Bar' # target
+        # about the details
+        # first value
+        NewValueType: '%%1876'
+        NewValue:
+            - '1' # one
+            # under one
+            - '2' # two
+        # about the image
+        ProcessName|endswith: '\\x.exe' # image
+    filter:
+        - ObjectName|endswith: '\\A'
+          ObjectValueName: 'Foo' # a
+          NewValue|contains:
+              # written once
+              - 'evil'
+        - ObjectName|endswith: '\\B'
+          ObjectValueName: 'Bar' # b
+          NewValue|contains:
+              - 'evil'
+"""
+        output = self.dump(rule, category="registry_set")
+        self.assertEqual(self.section(output, "    # heading", "    condition:"), expected)
+
+    def test_rewritten_values_keep_the_original_quotes(self):
+        rule = """\
+title: Rewritten values
+id: 7d0e4a0c-7c1e-4f0a-9d55-3d8c1c2b4e21
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection:
+        IntegrityLevel: 'High'
+        ProcessId: 1234
+    condition: 'selection'
+"""
+        output = self.dump(rule)
+        self.assertIn("        MandatoryLabel: 'S-1-16-12288'\n", output)
+        self.assertIn("        NewProcessId: '0x4d2'\n", output)
+        self.assertIn("    condition: 'process_creation and selection'\n", output)
+
+    def test_reordered_and_removed_entries_keep_their_comments(self):
+        rule = """\
+title: Reordered entries
+id: 5c1d7e3a-2b4f-4a6c-8d9e-0f1a2b3c4d5e
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection:
+        EventID: 4688 # creation
+        # about the image
+        Image|endswith: '\\ping.exe'
+    condition: selection
+fields:
+    - CommandLine # the arguments
+    - Image # the binary
+# about the level
+level: low
+"""
+        sysmon = self.dump(rule, service="sysmon")
+        self.assertIn("""\
+    selection:
+        # about the image
+        Image|endswith: '\\ping.exe'
+""", sysmon)
+        security = self.dump(rule)
+        # Converted fields come first and keep their own comments.
+        self.assertIn("""\
+fields:
+    - NewProcessName # the binary
+    - CommandLine # the arguments
+# about the level
+level: low
+""", security)
+
+    def test_comments_that_introduce_a_key_stay_above_it(self):
+        rule = """\
+title: Moved keys
+id: 3e2d1c0b-9a8f-4e7d-8c6b-5a4f3e2d1c0b
+name: moved_keys
+related:
+    - id: 11111111-1111-1111-1111-111111111111
+      type: similar # older rule
+# about the status
+status: test
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection:
+        CommandLine|contains: x
+    condition: selection
+level: low
+# end of the rule
+"""
+        output = self.dump(rule)
+        self.assertIn("""\
+      type: similar # older rule
+    - id: 3e2d1c0b-9a8f-4e7d-8c6b-5a4f3e2d1c0b
+      type: derived
+name: moved_keys
+# about the status
+status: test
+""", output)
+        self.assertTrue(output.endswith("level: low\nruletype: Sigma\n# end of the rule\n"))
+        self.assertTrue(self.dump(rule, service="sysmon").endswith(
+            "level: low\ntags:\n    - sysmon\nruletype: Sigma\n# end of the rule\n"))
+
+    def test_correlation_rules_keep_their_comments(self):
+        rule = """\
+# correlation header
+title: Many pings
+name: many_pings
+correlation:
+    type: event_count
+    rules:
+        - ping_rule # the base rule
+    timespan: 5m
+    condition:
+        gte: 10
+---
+title: Ping
+id: 0f3c2b7a-6d1e-4c5b-9a8f-7e6d5c4b3a21
+name: ping_rule
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    # heading
+    selection:
+        Image|endswith: '\\ping.exe' # the binary
+    condition: selection
+"""
+        output = self.dump(rule)
+        self.assertTrue(output.startswith("# correlation header\ntitle: Many pings\n"))
+        self.assertIn("        - ping_rule # the base rule\n", output)
+        self.assertIn("""\
+    # heading
+    selection:
+        NewProcessName|endswith: '\\ping.exe' # the binary
+""", output)
+
+    def test_the_source_rule_is_not_changed(self):
+        rule = """\
+title: Source unchanged
+id: 2f6a3b8e-1d4c-4a7b-8e9f-0a1b2c3d4e5f
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    # heading
+    selection:
+        Image: 'a.exe' # image
+    condition: selection
+"""
+        obj = create_obj(None, self._write(rule), preserve_quotes=True)[0]
+        before = self._yaml(obj)
+        for service in ("sysmon", "security"):
+            logsource = next(ls for ls in self.logs["process_creation"] if ls.service == service)
+            LogsourceConverter("rule.yml", {}, self.fields).convert_rule(obj, logsource)
+        self.assertEqual(self._yaml(obj), before)
+
+    def _write(self, rule):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name, "rule.yml")
+        path.write_text(rule, encoding="utf-8")
+        return str(path)
+
+    @staticmethod
+    def _yaml(obj):
+        stream = io.StringIO()
+        yaml = ruamel.yaml.YAML()
+        yaml.dump(obj, stream)
+        return stream.getvalue()
